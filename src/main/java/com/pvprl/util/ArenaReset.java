@@ -130,18 +130,21 @@ public final class ArenaReset {
         Config.Arena arena = cfg.arena();
         String self = player.getScoreboardName();
 
-        // Equip full Netherite armor (no enchantments) and knockback wooden sword + shield.
-        conn.sendCommand("item replace entity " + self + " armor.head with minecraft:netherite_helmet");
-        conn.sendCommand("item replace entity " + self + " armor.chest with minecraft:netherite_chestplate");
-        conn.sendCommand("item replace entity " + self + " armor.legs with minecraft:netherite_leggings");
-        conn.sendCommand("item replace entity " + self + " armor.feet with minecraft:netherite_boots");
-        conn.sendCommand("item replace entity " + self + " weapon.offhand with minecraft:shield[unbreakable={}]");
-        conn.sendCommand("item replace entity " + self + " weapon.mainhand with minecraft:wooden_sword[enchantments={knockback:1},unbreakable={}]");
+        // Equip full diamond armor and a diamond sword, no enchantments.
+        conn.sendCommand("item replace entity " + self + " armor.head with minecraft:diamond_helmet");
+        conn.sendCommand("item replace entity " + self + " armor.chest with minecraft:diamond_chestplate");
+        conn.sendCommand("item replace entity " + self + " armor.legs with minecraft:diamond_leggings");
+        conn.sendCommand("item replace entity " + self + " armor.feet with minecraft:diamond_boots");
+        conn.sendCommand("item replace entity " + self + " weapon.mainhand with minecraft:diamond_sword[unbreakable={}]");
         PvpRlEnv.LOGGER.info("[pvp-rl] Kit equipped for {}", self);
 
         if (arena.kit() != null) {
             for (String item : arena.kit()) {
-                if (!item.contains("netherite") && !item.contains("sword") && !item.contains("shield")) {
+                if (item.contains("shield")) {
+                    PvpRlEnv.LOGGER.warn("[pvp-rl] Ignoring shield item in custom kit; shield play is disabled.");
+                    continue;
+                }
+                if (!item.contains("netherite") && !item.contains("diamond") && !item.contains("sword")) {
                     conn.sendCommand("give " + self + " " + item);
                 }
             }
@@ -161,14 +164,28 @@ public final class ArenaReset {
             conn.sendCommand("summon " + type + " "
                     + surfaceTargetPosition(player, arena.targetSpawnDistance()));
             PvpRlEnv.LOGGER.info("[pvp-rl] Summoned {} at distance {}", type, arena.targetSpawnDistance());
-            if (arena.targetResistance()) {
-                conn.sendCommand("effect give @e[type=" + type + ",limit=1,sort=nearest] "
-                        + "minecraft:resistance infinite 4 true");
-            }
+            applyTargetTrainingEffects(conn, type, arena.targetResistance());
         }
 
         PvpRlEnv.LOGGER.info("[pvp-rl] Arena reset phase-2 issued for {}", self);
         return true;
+    }
+
+    /**
+     * Keeps skeleton targets stationary but active, and makes them durable for long runs.
+     */
+    public static void applyTargetTrainingEffects(ClientPacketListener connection,
+                                                  String type, boolean targetResistance) {
+        if ("minecraft:skeleton".equals(type)) {
+            // Slowness leaves skeleton AI enabled so it can still aim and shoot its bow.
+            connection.sendCommand("effect give @e[type=minecraft:skeleton,limit=1,sort=nearest] "
+                    + "minecraft:slowness infinite 255 true");
+        }
+        if (targetResistance || "minecraft:skeleton".equals(type)) {
+            // Amplifier 4 is Resistance V; it prevents ordinary combat damage.
+            connection.sendCommand("effect give @e[type=" + type + ",limit=1,sort=nearest] "
+                    + "minecraft:resistance infinite 4 true");
+        }
     }
 
     /** Formats a coordinate without a trailing {@code .0} where possible, for clean commands. */
@@ -272,7 +289,7 @@ public final class ArenaReset {
         String self = player.getScoreboardName();
 
         // Drop any lingering absorption / heal effects, then set HP precisely while
-        // unarmored so netherite cannot soak the hit: 20 − 11 = 9 HP (< 5 hearts).
+        // unarmored so armor cannot soak the hit: 20 − 11 = 9 HP (< 5 hearts).
         conn.sendCommand("effect clear " + self);
         // out_of_world bypasses armor; plain /damage is the version fallback.
         conn.sendCommand("damage " + self + " 11 minecraft:out_of_world");
@@ -280,13 +297,12 @@ public final class ArenaReset {
         // Force absolute health in case /damage was soaked or queued behind heal.
         conn.sendCommand("data modify entity " + self + " Health set value 9.0f");
 
-        // Equip full Netherite armor + knockback sword + shield.
-        conn.sendCommand("item replace entity " + self + " armor.head with minecraft:netherite_helmet");
-        conn.sendCommand("item replace entity " + self + " armor.chest with minecraft:netherite_chestplate");
-        conn.sendCommand("item replace entity " + self + " armor.legs with minecraft:netherite_leggings");
-        conn.sendCommand("item replace entity " + self + " armor.feet with minecraft:netherite_boots");
-        conn.sendCommand("item replace entity " + self + " weapon.offhand with minecraft:shield[unbreakable={}]");
-        conn.sendCommand("item replace entity " + self + " weapon.mainhand with minecraft:wooden_sword[enchantments={knockback:1},unbreakable={}]");
+        // Equip full diamond armor and a diamond sword.
+        conn.sendCommand("item replace entity " + self + " armor.head with minecraft:diamond_helmet");
+        conn.sendCommand("item replace entity " + self + " armor.chest with minecraft:diamond_chestplate");
+        conn.sendCommand("item replace entity " + self + " armor.legs with minecraft:diamond_leggings");
+        conn.sendCommand("item replace entity " + self + " armor.feet with minecraft:diamond_boots");
+        conn.sendCommand("item replace entity " + self + " weapon.mainhand with minecraft:diamond_sword[unbreakable={}]");
 
         // Give exactly 2 golden apples for the survival curriculum (hotbar via give).
         conn.sendCommand("give " + self + " minecraft:golden_apple 2");

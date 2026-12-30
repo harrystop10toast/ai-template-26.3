@@ -21,9 +21,7 @@ import java.util.List;
  * @param onGround      whether standing on ground
  * @param sprinting     whether sprinting
  * @param sneaking      whether sneaking/crouching
- * @param blocking      whether actively using an item (shield block / eating / drawing)
  * @param attackStrength attack-strength charge 0.0..1.0 (1.0 = fully charged "strong" hit)
- * @param shieldCooldown cooldown remaining on shield 0.0..1.0 (e.g. after axe disable)
  * @param effects       active status effects
  */
 public record SelfState(
@@ -43,8 +41,6 @@ public record SelfState(
         boolean onGround,
         boolean sprinting,
         boolean sneaking,
-        boolean blocking,
         float attackStrength,
-        float shieldCooldown,
         List<EffectDto> effects
 ) {}

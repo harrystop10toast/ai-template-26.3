@@ -1,11 +1,13 @@
 package com.pvprl.reward;
 
 import com.pvprl.config.Config;
+import com.pvprl.obs.EntityBrief;
 import com.pvprl.obs.EnemyState;
 import com.pvprl.obs.SelfState;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,9 +40,8 @@ public final class RewardTracker {
 
     private static final List<String> COMPONENT_NAMES = List.of(
             "step", "dealt", "taken", "kill", "death", "aim", "aimTurn", "notFacing",
-            "distance", "knockback", "attackBlock", "shieldCooldown", "shieldBlock",
-            "shieldHold", "shieldMisuse", "onTarget", "strike", "chargedHit", "miss",
-            "earlySwing", "flee", "hover", "chase", "combo",
+            "distance", "knockback", "onTarget", "strike", "chargedHit", "miss",
+            "opponentMiss", "earlySwing", "flee", "hover", "chase", "combo",
             // Survival flee curriculum (used instead of combat shaping when HP < 5 hearts)
             "fleeDist", "lookAway", "lookPunish", "stayPunish", "sprintFlee", "attackPunish", "eat",
             // Aim-gated flee curriculum (HP-gated look-at / look-away, look-only)
@@ -59,6 +60,12 @@ public final class RewardTracker {
     private static final double AIM_GATE_RANGE = 11.0;
     /** Hits farther apart than this (ticks) break the combo. */
     private static final int COMBO_WINDOW_TICKS = 40;
+    /** Maximum range for recognizing a projectile that narrowly missed the player. */
+    private static final double PROJECTILE_MISS_RANGE = 1.5;
+    private static final double PROJECTILE_MISS_REWARD = 0.25;
+
+    private record ProjectileTrack(double distance, double closestDistance, boolean rewarded) {}
+    private Map<String, ProjectileTrack> trackedArrows = new HashMap<>();
 
     private boolean hasBaseline;
     private float prevSelfHealth;
@@ -82,10 +89,6 @@ public final class RewardTracker {
     /** Whether the agent has already reached the ≥10-block safe flee band this episode. */
     private boolean reachedSafeDistance;
 
-    /** Episode-level block counting to enforce diminishing returns and anti-farming caps. */
-    private int blocksInEpisode;
-    private long lastBlockTick = -100;
-
     /** Consecutive landed hits on the current target within {@link #COMBO_WINDOW_TICKS}. */
     private int comboCount;
     private long lastHitTick = Long.MIN_VALUE / 2;
@@ -101,7 +104,7 @@ public final class RewardTracker {
      * @return the per-step reward snapshot (also reflecting cumulative reward)
      */
     public RewardSnapshot update(SelfState self, EnemyState enemy, Config cfg) {
-        return update(self, enemy, cfg, -1.0f, false, false, false);
+        return update(self, enemy, cfg, -1.0f, false, List.of());
     }
 
     /**
@@ -116,43 +119,18 @@ public final class RewardTracker {
      */
     public RewardSnapshot update(SelfState self, EnemyState enemy, Config cfg,
                                  float attackStrength, boolean onTarget) {
-        return update(self, enemy, cfg, attackStrength, onTarget, false, false);
+        return update(self, enemy, cfg, attackStrength, onTarget, List.of());
     }
 
     /**
-     * Updates reward state, additionally accounting for an attack performed this step and
-     * whether the attack was blocked by the player's own raised shield.
+     * Updates combat rewards while tracking nearby arrows for clean opponent misses.
      *
-     * @param self                controlled player's state
-     * @param enemy               current target's state
-     * @param cfg                 reward weights
-     * @param attackStrength      charge [0,1] of a swing performed this step, or {@code < 0} if none
-     * @param onTarget            whether the crosshair is currently on the attackable target
-     * @param attackWhileBlocking whether an attack was attempted while holding shield up
+     * @param nearby nearby entity summaries, including stable IDs for projectiles
      * @return the per-step reward snapshot
      */
     public RewardSnapshot update(SelfState self, EnemyState enemy, Config cfg,
                                  float attackStrength, boolean onTarget,
-                                 boolean attackWhileBlocking) {
-        return update(self, enemy, cfg, attackStrength, onTarget, attackWhileBlocking, false);
-    }
-
-    /**
-     * Updates reward state with full posture, attack, and shield disable tracking.
-     *
-     * @param self                    controlled player's state
-     * @param enemy                   current target's state
-     * @param cfg                     reward weights
-     * @param attackStrength          charge [0,1] of a swing performed this step, or {@code < 0} if none
-     * @param onTarget                whether the crosshair is currently on the attackable target
-     * @param attackWhileBlocking     whether an attack was attempted while holding shield up
-     * @param shieldOnCooldownAttempt whether shield was commanded while disabled on cooldown (e.g. by axe)
-     * @return the per-step reward snapshot
-     */
-    public RewardSnapshot update(SelfState self, EnemyState enemy, Config cfg,
-                                 float attackStrength, boolean onTarget,
-                                 boolean attackWhileBlocking,
-                                 boolean shieldOnCooldownAttempt) {
+                                 List<EntityBrief> nearby) {
         Config.Reward w = cfg.reward();
         aliveTicks++;
         lastReasons.clear();
@@ -178,6 +156,7 @@ public final class RewardTracker {
 
         float prevSelfPool = prevSelfHealth + prevSelfAbsorption;
         float damageTaken = Math.max(0.0f, prevSelfPool - selfPool);
+        double opponentMissReward = rewardOpponentMisses(enemy, nearby, damageTaken);
 
         // Damage dealt only counts while the same target persists.  The collector keeps a
         // target stable, and this additional guard prevents a target switch from being
@@ -195,6 +174,11 @@ public final class RewardTracker {
         }
 
         double step = 0.0;
+        if (opponentMissReward > 0.0) {
+            step += opponentMissReward;
+            addComponent("opponentMiss", opponentMissReward);
+            lastReasons.add(String.format("opponent-arrow-miss(+%.4f)", opponentMissReward));
+        }
 
         // ── Step penalty ──────────────────────────────────────────────────
         double stepPen = -w.stepPenalty();
@@ -362,52 +346,6 @@ public final class RewardTracker {
                 }
             }
         }
-        // ── Shield training ───────────────────────────────────────────────
-        if (attackWhileBlocking) {
-            step -= w.shieldAttackPenalty();
-            addComponent("attackBlock", -w.shieldAttackPenalty());
-            lastReasons.add(String.format("attack-while-blocking(%.4f)", -w.shieldAttackPenalty()));
-        }
-        if (shieldOnCooldownAttempt) {
-            step -= w.shieldCooldownPenalty();
-            addComponent("shieldCooldown", -w.shieldCooldownPenalty());
-            lastReasons.add(String.format("shield-on-cooldown(%.4f)", -w.shieldCooldownPenalty()));
-        }
-
-        boolean deflected = false;
-        if (self.blocking() && enemy.present()) {
-            boolean facingEnemy = Math.abs(enemy.yawDiff()) <= 90.0;
-            deflected = facingEnemy && enemy.distance() <= 2.8 && damageTaken == 0.0f
-                    && prevDistance < Double.MAX_VALUE && (enemy.distance() - prevDistance) > 0.15;
-            if (deflected) {
-                long now = aliveTicks;
-                if (now - lastBlockTick >= 20 && blocksInEpisode < 5) {
-                    double diminishing = Math.pow(0.7, blocksInEpisode);
-                    double blockR = w.shieldBlockReward() * diminishing;
-                    step += blockR;
-                    addComponent("shieldBlock", blockR);
-                    blocksInEpisode++;
-                    lastBlockTick = now;
-                    lastReasons.add(String.format("SHIELD-DEFLECT(+%.4f, ep#%d, dimFactor=%.2f)",
-                            blockR, blocksInEpisode, diminishing));
-                } else {
-                    lastReasons.add(String.format("shield-deflect-suppressed(ep#%d, cooldown=%d)",
-                            blocksInEpisode, (int)(aliveTicks - lastBlockTick)));
-                }
-            } else {
-                double holdCost = -w.shieldHoldingCost();
-                step += holdCost;
-                addComponent("shieldHold", holdCost);
-                lastReasons.add(String.format("shield-holding-cost(%.4f)", holdCost));
-                if (enemy.distance() > 4.0) {
-                    double misuse = -w.shieldMisusePenalty();
-                    step += misuse;
-                    addComponent("shieldMisuse", misuse);
-                    lastReasons.add(String.format("shield-misuse-turtling(%.4f)", misuse));
-                }
-            }
-        }
-
         // ── On-target reward (melee only — no far-range crosshair farming) ─
         if (onTarget && enemy.present() && enemy.distance() <= MELEE_RANGE) {
             step += w.onTargetReward();
@@ -476,6 +414,47 @@ public final class RewardTracker {
         prevEnemyId = enemy.present() ? enemy.id() : "";
 
         return commit(step, damageDealt, damageTaken, event, w);
+    }
+
+    private double rewardOpponentMisses(EnemyState enemy, List<EntityBrief> nearby,
+                                        float damageTaken) {
+        boolean rangedTarget = enemy.present()
+                && ("minecraft:bow".equals(enemy.heldItem())
+                    || "minecraft:crossbow".equals(enemy.heldItem()));
+        if (!rangedTarget) {
+            trackedArrows.clear();
+            return 0.0;
+        }
+
+        Map<String, ProjectileTrack> current = new HashMap<>();
+        double reward = 0.0;
+        for (EntityBrief entity : nearby) {
+            if (!"minecraft:arrow".equals(entity.type())
+                    && !"minecraft:spectral_arrow".equals(entity.type())
+                    && !"minecraft:tipped_arrow".equals(entity.type())) {
+                continue;
+            }
+            String id = entity.id();
+            if (id == null || id.isBlank()) {
+                continue;
+            }
+
+            double distance = entity.distance();
+            ProjectileTrack previous = trackedArrows.get(id);
+            double closest = previous == null ? distance
+                    : Math.min(previous.closestDistance(), distance);
+            boolean rewarded = previous != null && previous.rewarded();
+            boolean passedPlayer = previous != null
+                    && closest <= PROJECTILE_MISS_RANGE
+                    && distance > previous.distance() + 0.1;
+            if (!rewarded && passedPlayer && damageTaken == 0.0f && reward < 0.5) {
+                reward += PROJECTILE_MISS_REWARD;
+                rewarded = true;
+            }
+            current.put(id, new ProjectileTrack(distance, closest, rewarded));
+        }
+        trackedArrows = current;
+        return reward;
     }
 
     /**
@@ -873,11 +852,10 @@ public final class RewardTracker {
         prevAbsPitch = Double.NaN;
         prevEnemyId = "";
         reachedSafeDistance = false;
-        blocksInEpisode = 0;
-        lastBlockTick = -100;
         comboCount = 0;
         lastHitTick = Long.MIN_VALUE / 2;
         hitCurrentTarget = false;
+        trackedArrows.clear();
         lastReasons.clear();
         resetComponents();
     }

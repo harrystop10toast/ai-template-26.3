@@ -60,6 +60,8 @@ public final class DebugOverlay {
 
     private static String summarize(Observation o, String action,
                                     Map<String, Double> rewardComponents, String mode) {
+        String view = String.format("view[yaw=%.1f pitch=%.1f]",
+                o.self().yaw(), o.self().pitch());
         String enemy = o.enemy().present()
                 ? String.format("enemy[d=%.1f yaw=%.0f pitch=%.0f hp=%.0f los=%b]",
                         o.enemy().distance(), o.enemy().yawDiff(),
@@ -79,8 +81,8 @@ public final class DebugOverlay {
                     .append(String.format("%+.3f", component.getValue()));
         }
         String modeTag = (mode == null || mode.isBlank()) ? "" : (" mode=" + mode);
-        return String.format("[pvp-rl] t=%d hp=%.0f food=%d %s%s total=%+.3f cumul=%+.3f r{%s} act=%s",
-                o.tick(), o.self().health(), o.self().food(), enemy, modeTag,
+        return String.format("[pvp-rl] t=%d hp=%.0f food=%d %s %s%s total=%+.3f cumul=%+.3f r{%s} act=%s",
+                o.tick(), o.self().health(), o.self().food(), view, enemy, modeTag,
                 o.reward().step(), o.reward().cumulative(), rewards, action);
     }
 }

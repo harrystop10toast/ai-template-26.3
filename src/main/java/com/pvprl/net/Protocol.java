@@ -13,6 +13,9 @@ import com.google.gson.JsonParser;
  * <h2>Client (agent) → Mod</h2>
  * <pre>{@code
  * {"type":"action","id":42,"action":"FORWARD_ATTACK","ticks":1}
+ * {"type":"action","action":"FORWARD","yaw":4.2,"pitch":-1.0}   // optional one-off view turn
+ * {"type":"action","action":"NOOP","ticks":3,"keys":97}          // raw keys, see ActionExecutor
+ * {"type":"duelSetup","player":"Steve"}   // same kit and full health for both fighters
  * {"type":"reset"}
  * {"type":"setTarget","player":"Steve"}
  * {"type":"movementTraining","enabled":true}
@@ -36,7 +39,7 @@ public final class Protocol {
 
     /** Inbound message kinds the mod understands. */
     public enum InboundType {
-        ACTION, RESET, SET_TARGET, MOVEMENT_TRAINING, SURVIVAL_TRAINING, AIM_GATED_TRAINING, UNKNOWN
+        ACTION, RESET, SET_TARGET, MOVEMENT_TRAINING, SURVIVAL_TRAINING, AIM_GATED_TRAINING, DUEL_SETUP, UNKNOWN
     }
 
     /**
@@ -51,7 +54,12 @@ public final class Protocol {
      * @param enabled requested state for {@link InboundType#MOVEMENT_TRAINING}
      */
     public record Inbound(InboundType type, long id, String action, int ticks, String player,
-                          boolean enabled) {}
+                          boolean enabled, float yawDelta, float pitchDelta, int keys) {
+        public Inbound(InboundType type, long id, String action, int ticks, String player,
+                       boolean enabled) {
+            this(type, id, action, ticks, player, enabled, 0.0f, 0.0f, -1);
+        }
+    }
 
     /**
      * Parses a raw inbound JSON message. Never throws; malformed input yields
@@ -70,7 +78,13 @@ public final class Protocol {
                         InboundType.ACTION, id,
                         o.has("action") ? o.get("action").getAsString() : null,
                         o.has("ticks") ? o.get("ticks").getAsInt() : 1,
-                        null, false);
+                        null, false,
+                        o.has("yaw") ? o.get("yaw").getAsFloat() : 0.0f,
+                        o.has("pitch") ? o.get("pitch").getAsFloat() : 0.0f,
+                        o.has("keys") ? o.get("keys").getAsInt() : -1);
+                case "duelSetup" -> new Inbound(
+                        InboundType.DUEL_SETUP, id, null, 1,
+                        o.has("player") ? o.get("player").getAsString() : null, false);
                 case "reset" -> new Inbound(InboundType.RESET, id, null, 1, null, false);
                 case "setTarget" -> new Inbound(
                         InboundType.SET_TARGET, id, null, 1,

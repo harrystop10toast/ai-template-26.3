@@ -49,7 +49,7 @@ src/main/java/com/pvprl/
     Vec3Dto / RotationDto       Small numeric records for JSON
   action/
     Action.java                 Sealed interface (future continuous support)
-    DiscreteAction.java         Enum of ~20 discrete actions implementing Action
+    DiscreteAction.java         Enum of 37 discrete actions implementing Action
     ActionExecutor.java         Applies an Action to the client player (ISOLATED writes)
     InputState.java             Mutable held-input snapshot bridged into KeyBindings
   reward/
@@ -125,7 +125,7 @@ Default endpoint: `ws://127.0.0.1:8765` (configurable host/port).
     "food": 20, "saturation": 5.0,
     "armor": 0, "armorToughness": 0.0,
     "selectedSlot": 0, "heldItem": "minecraft:iron_sword",
-    "onGround": true, "sprinting": false, "sneaking": false, "blocking": false,
+    "onGround": true, "sprinting": false, "sneaking": false,
     "effects": [{"id":"minecraft:speed","amplifier":0,"duration":200}]
   },
   "enemy": {
@@ -133,37 +133,46 @@ Default endpoint: `ws://127.0.0.1:8765` (configurable host/port).
     "relPos": {"x":3,"y":0,"z":1}, "relVel": {"x":0,"y":0,"z":0},
     "distance": 3.16, "yawDiff": 12.5, "pitchDiff": -4.0,
     "health": 20.0, "armor": 5, "heldItem": "minecraft:iron_sword",
-    "sprinting": false, "blocking": false, "lineOfSight": true
+    "sprinting": false, "lineOfSight": true
   },
-  "nearby": [ {"type":"minecraft:zombie","distance":8.2,"relPos":{"x":5,"y":0,"z":6}} ],
+  "nearby": [ {"id":"entity-uuid","type":"minecraft:zombie","distance":8.2,
+               "relPos":{"x":5,"y":0,"z":6}} ],
   "reward": { "step": 0.01, "cumulative": 1.37,
               "damageDealt": 0, "damageTaken": 0, "event": null }
 }
 ```
 
-## Discrete action space (33)
+## Discrete action space (37)
 
 ```
-0  NOOP                 8  LOOK_DOWN            16 CROUCH_OFF
-1  FORWARD              9  JUMP                 17 FORWARD_ATTACK
-2  BACK                 10 ATTACK               18 FORWARD_SPRINT
-3  STRAFE_LEFT          11 BLOCK_OFF (USE)      19 JUMP_ATTACK
-4  STRAFE_RIGHT         12 BLOCK_ON (BLOCK)     20 STRAFE_LEFT_ATTACK
-5  LOOK_LEFT            13 SPRINT_ON            21 STRAFE_RIGHT_ATTACK
-6  LOOK_RIGHT           14 SPRINT_OFF           22 FORWARD_LOOK_LEFT
-7  LOOK_UP              15 CROUCH_ON            23 FORWARD_LOOK_RIGHT
-24 LOOK_FINE_LEFT        28 LOOK_FAST_LEFT
-25 LOOK_FINE_RIGHT       29 LOOK_FAST_RIGHT
-26 LOOK_FINE_UP          30 LOOK_FAST_UP
-27 LOOK_FINE_DOWN        31 LOOK_FAST_DOWN
-32 JUMP_SPRINT
+0  NOOP                 8  LOOK_DOWN            16 FORWARD_SPRINT
+1  FORWARD              9  JUMP                 17 JUMP_ATTACK
+2  BACK                 10 ATTACK               18 STRAFE_LEFT_ATTACK
+3  STRAFE_LEFT          11 SPRINT_ON            19 STRAFE_RIGHT_ATTACK
+4  STRAFE_RIGHT         12 SPRINT_OFF           20 FORWARD_LOOK_LEFT
+5  LOOK_LEFT            13 CROUCH_ON            21 FORWARD_LOOK_RIGHT
+6  LOOK_RIGHT           14 CROUCH_OFF
+7  LOOK_UP              15 FORWARD_ATTACK
+22 LOOK_FINE_LEFT        26 LOOK_FAST_LEFT
+23 LOOK_FINE_RIGHT       27 LOOK_FAST_RIGHT
+24 LOOK_FINE_UP          28 LOOK_FAST_UP
+25 LOOK_FINE_DOWN        29 LOOK_FAST_DOWN
+30 JUMP_SPRINT           31 SWAP_TO_FOOD          32 EAT
+33 FORWARD_STRAFE_LEFT_ATTACK   34 FORWARD_STRAFE_RIGHT_ATTACK
+35 FORWARD_STRAFE_LEFT         36 FORWARD_STRAFE_RIGHT
 ```
 
 Normal look actions rotate by `config.lookStepDegrees`; fine actions rotate by
 `config.fineLookStepDegrees`; and fast actions rotate by
 `config.lookStepDegrees * config.fastLookMultiplier`. Movement/combat actions drive vanilla
 keys directly. No hardcoded aimbot/lock or reach assists are used — the agent must learn
-aiming, swing timing, and shield posture autonomously through rewards and penalties.
+aiming, swing timing, and movement autonomously through rewards and penalties.
+The strafe-combat curriculum adds forward-diagonal attacks and rewards close-range
+strafing/side changes while retaining the normal damage-dealt and damage-taken rewards.
+It only forwards attacks when the previous observation reports at least 0.848 attack
+charge. `JUMP_ATTACK` is held as a sprint-jump setup until the player is descending,
+so a critical-hit attempt is both charged and made during a falling window. Gated attacks
+continue as their non-attacking movement equivalents.
 The `Action` type is a **sealed interface** so a `ContinuousAction(dx, dy, moveX, moveZ, buttons)`
 variant can be added later without touching the executor contract.
 
@@ -187,11 +196,8 @@ variant can be added later without touching the executor contract.
   - `chargedHitBonus` (2.5 $\times$ damage, scales with weapon cooldown bar 0..1)
   - `earlySwingPenalty` (0.04, gentle penalty for premature spam-clicks)
   - `missPenalty` (0.02, gentle penalty for air-swings not aimed at target)
-- **Shield & Posture Management**:
-  - `shieldBlockReward` (5.0 base for deflecting hits, diminishing by $0.7^k$, 20-tick cooldown)
-  - `shieldHoldingCost` (0.005 / tick active holding cost, making permanent turtling undesirable)
-  - `shieldMisusePenalty` (0.01 / tick extra penalty if turtling > 4 blocks away)
-  - Attack actions automatically drop shield to strike (`Shield.OFF`), preventing self-blocking lockups.
+  - A ranged target's arrow earns a one-time `+0.25` reward if it passes within
+    1.5 blocks without damaging the player.
 - **Mobility**:
   - Knockback bonus (+2.0 $\times$ distance), and `fleePenalty` (0.05) for disengaging > 6 blocks with back turned.
 
@@ -207,7 +213,7 @@ variant can be added later without touching the executor contract.
   "fineLookStepDegrees": 0.5,
   "fastLookMultiplier": 2.0,
   "arena": { "x": 0, "y": -60, "z": 0, "healOnReset": true, "clearEffects": true,
-             "kit": ["minecraft:wooden_sword[enchantments={knockback:1}]", "minecraft:shield"],
+             "kit": ["minecraft:wooden_sword[enchantments={knockback:1}]"],
              "targetEntity": "minecraft:vindicator", "targetSpawnDistance": 1.5 },
   "reward": {
     "damageWeight": 4.0, "damageDealtBonus": 1.0,
@@ -215,8 +221,7 @@ variant can be added later without touching the executor contract.
     "shapedAim": true, "shapedDistance": true,
     "aimWeight": 0.02, "notFacingPenalty": 0.15, "onTargetReward": 0.03, "strikePositionReward": 0.005,
     "chargedHitBonus": 3.0, "earlySwingPenalty": 0.15, "missPenalty": 0.08,
-    "shieldBlockReward": 2.0, "shieldHoldingCost": 0.015, "shieldMisusePenalty": 0.03,
-    "shieldAttackPenalty": 0.35, "shieldCooldownPenalty": 0.15, "fleePenalty": 0.5
+    "fleePenalty": 0.5
   }
 }
 ```

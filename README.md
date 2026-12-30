@@ -1,5 +1,6 @@
 # pvp-rl-env
-
+https://cemc.uwaterloo.ca/sites/default/files/documents/2024/2024EuclidSolution.html
+./venv/bin/python3 examples/train_ppo.py --play --strafe --stochastic-play --no-tensorboard --model pvprl_sword_only_strafe_ppo.zip
 A Fabric mod for **Minecraft 26.3** (Java 25) that turns the game into a
 reinforcement-learning environment for PvP sword combat. External agents connect
 over a WebSocket and exchange structured JSON observations + rewards for discrete
@@ -102,6 +103,61 @@ invocations resume it automatically. Use `--fresh` only when you deliberately
 want to replace the current v2 policy, and keep the `.vecnormalize.pkl` file
 beside every v2 model.
 
+### Self-taught aim policy
+
+A second PPO policy turns the view every tick, so the combat policy no longer spends
+actions on looking. No aiming rule is coded: it starts from random weights and is rewarded
+when its view ray is on the target's hitbox. It first practises in a small simulation,
+`train_aim.py` can continue it in the game, but a 30k-step run lowered in-game
+accuracy from 97% to 86%, so the simulation-trained model is the one used below.
+
+```bash
+./venv/bin/python3 examples/aim_net.py                      # ~5 min, no game needed
+./venv/bin/python3 examples/train_aim.py                    # optional, in game (see note)
+./venv/bin/python3 examples/train_ppo.py --strafe --aim-net pvprl_turn_ppo.zip \
+  --init-from pvprl_sword_only_strafe_ppo.zip --model pvprl_sword_aim_ppo.zip --steps 60000
+```
+
+Play it, or measure aim and fight results:
+
+```bash
+./venv/bin/python3 examples/train_ppo.py --strafe --play --stochastic-play --no-tensorboard \
+  --aim-net pvprl_turn_ppo.zip --model pvprl_sword_aim_ppo.zip
+./venv/bin/python3 examples/eval_pvp.py --aim-net pvprl_turn_ppo.zip \
+  --model pvprl_sword_aim_ppo.zip
+```
+
+`--aim-net` disables the combat policy's look actions. The turn travels as optional
+`yaw` / `pitch` degrees on the `action` message, capped at 30 per tick by the mod.
+
+For unattended runs, `PVPRL_AUTOSTART=1` starts the server as soon as a world is joined:
+
+```bash
+PVPRL_AUTOSTART=1 ./gradlew runClient --args='--quickPlaySingleplayer "New World"'
+```
+
+### Sword duels by self-play
+
+The duel policy chooses forward/back, strafe, jump, sprint and attack every tick. It learns
+by fighting earlier copies of itself in a simulator of the 26.3 combat rules, rewarded only
+for damage and winning. The aim policy turns the view.
+
+```bash
+./venv/bin/python3 examples/train_duel.py --steps 250000000   # ~70 min, no game needed
+./venv/bin/python3 examples/train_duel.py --evaluate
+./venv/bin/python3 examples/duel_play.py --test 10            # in game, vs the arena mob
+```
+
+To fight it yourself:
+
+1. In the game that runs the bot: open the world, `/pvprl start`, then Esc → Open to LAN.
+2. Start a second Minecraft 26.3 and join that LAN world.
+3. Run `./venv/bin/python3 examples/duel_play.py --opponent <your name> --setup`.
+
+`--setup` puts both players in survival with diamond armor and a diamond sword, unenchanted
+(replacing what you wear and hold), heals them and turns off natural regeneration, which the
+simulator does not model. Run it again for a rematch.
+
 ### Aiming curriculum (recommended before combat)
 
 The checked-in development config can use a durable, stationary target. Reload it
@@ -116,7 +172,7 @@ in-game, reset the arena, then train an aim-only policy:
 
 This starts each episode at a random yaw/pitch offset, disables damaging actions,
 and rewards corrective turns and a centred crosshair. It retains the normal
-33-action policy shape. After it consistently holds the target in the centre,
+37-action policy shape. After it consistently holds the target in the centre,
 switch `targetEntity` back to `minecraft:husk` and `targetResistance` to `false`,
 run `/pvprl reload` and `/pvprl reset`, then fine-tune the same model without
 `--aim-only`:
@@ -124,6 +180,67 @@ run `/pvprl reload` and `/pvprl reset`, then fine-tune the same model without
 ```bash
 ./venv/bin/python3 examples/train_ppo.py --steps 200000 \
   --model pvprl_aim_ppo.zip --tb-name pvp_combat
+```
+
+### Strafe-combat curriculum
+
+Fine-tune a compatible movement/aim/combat checkpoint into a **separate** strafe
+model. The source checkpoint is not changed; its policy weights and observation
+normalization are transferred, and the added diagonal strafe-attack actions are
+trained alongside the existing combat rewards. Every swing is gated until the
+previous observation reports at least 84.8% attack charge; jump-attacks are also
+withheld until the player is descending. When a swing is withheld, forward/strafe
+movement continues, so the bot can keep chasing and dodging while the sword recharges.
+PPO samples left/right strafes during training, and `--stochastic-play` keeps that
+variation at inference. Skeleton targets get Slowness and
+Resistance V after each summon: they stay stationary, keep aiming and firing, and
+do not die from ordinary combat damage. A narrowly passing arrow from a ranged
+target earns a small, one-time reward when it passes within 1.5 blocks without
+damaging the player.
+
+In the Minecraft chat, set the sparring target to a skeleton and start the
+environment:
+
+```bash
+/pvprl mob minecraft:skeleton
+/pvprl start
+```
+
+Then, in a terminal, initialize the new model from your existing movement checkpoint
+(which should have been initialized from a compatible aim/combat checkpoint).
+Its matching `.vecnormalize.pkl` file must also be present. The strafe run writes
+to a new model path so your source stays intact:
+
+```bash
+./venv/bin/python3 examples/train_ppo.py --strafe \
+  --init-from pvprl_movement_ppo.zip --steps 300000 \
+  --model pvprl_strafe_skeleton_ppo_v2.zip --tb-name pvp_strafe_skeleton
+```
+
+`--steps` is the number of additional environment steps for that invocation; each
+resume with `--steps 300000` adds another 300,000 steps.
+
+Older shield-enabled checkpoints can be transferred into the sword-only action
+and observation spaces. Use the old checkpoint with `--init-from` and save to a
+new model filename; do not resume it in place.
+
+To pause for Minecraft shutdown, press **Ctrl+C in the training terminal**; the
+trainer saves `pvprl_strafe_skeleton_ppo_v2.zip` and its matching
+`pvprl_strafe_skeleton_ppo_v2.vecnormalize.pkl`. Later, reopen the world, keep the skeleton
+mob setting, run `/pvprl start`, and resume with the same model path **without**
+`--init-from`:
+
+```bash
+./venv/bin/python3 examples/train_ppo.py --strafe --steps 300000 \
+  --model pvprl_strafe_skeleton_ppo_v2.zip --tb-name pvp_strafe_skeleton
+```
+
+Training also writes periodic recovery checkpoints under `checkpoints/`. To play
+the learned policy, use:
+
+```bash
+./venv/bin/python3 examples/train_ppo.py --strafe --play \
+  --model pvprl_strafe_skeleton_ppo_v2.zip --stochastic-play
 ```
 
 ### Live TensorBoard dashboard
@@ -191,7 +308,7 @@ trained network, while only newer action rows start fresh:
 ## Status / scope
 
 Client-side control (singleplayer integrated server or permitted multiplayer).
-Multi-resolution discrete action space (33 actions). Fine look actions preserve aiming
+Multi-resolution discrete action space (37 actions). Fine look actions preserve aiming
 precision while fast look actions turn at a configurable multiple of the normal step. The `Action` type is a sealed interface so a
 continuous mouse-delta variant can be added later; the network layer is keyed by
 connection id as the groundwork for self-play.

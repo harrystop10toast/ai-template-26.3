@@ -24,37 +24,43 @@ import gymnasium as gym
 from gymnasium import spaces
 from websockets.sync.client import connect  # websockets >= 12
 
-# Must match com.pvprl.action.DiscreteAction order (indices 0..34).
+# Must match com.pvprl.action.DiscreteAction order (indices 0..36).
 ACTIONS = [
     "NOOP", "FORWARD", "BACK", "STRAFE_LEFT", "STRAFE_RIGHT",
     "LOOK_LEFT", "LOOK_RIGHT", "LOOK_UP", "LOOK_DOWN", "JUMP",
-    "ATTACK", "BLOCK_OFF", "BLOCK_ON", "SPRINT_ON", "SPRINT_OFF",
-    "CROUCH_ON", "CROUCH_OFF", "FORWARD_ATTACK", "FORWARD_SPRINT",
-    "JUMP_ATTACK", "STRAFE_LEFT_ATTACK", "STRAFE_RIGHT_ATTACK",
+    "ATTACK", "SPRINT_ON", "SPRINT_OFF", "CROUCH_ON", "CROUCH_OFF",
+    "FORWARD_ATTACK", "FORWARD_SPRINT", "JUMP_ATTACK",
+    "STRAFE_LEFT_ATTACK", "STRAFE_RIGHT_ATTACK",
     "FORWARD_LOOK_LEFT", "FORWARD_LOOK_RIGHT",
     "LOOK_FINE_LEFT", "LOOK_FINE_RIGHT", "LOOK_FINE_UP", "LOOK_FINE_DOWN",
     "LOOK_FAST_LEFT", "LOOK_FAST_RIGHT", "LOOK_FAST_UP", "LOOK_FAST_DOWN",
     "JUMP_SPRINT",
     "SWAP_TO_FOOD", "EAT",
+    "FORWARD_STRAFE_LEFT_ATTACK", "FORWARD_STRAFE_RIGHT_ATTACK",
+    "FORWARD_STRAFE_LEFT", "FORWARD_STRAFE_RIGHT",
 ]
 
-# Movement training keeps the full action shape, including look actions needed to
-# navigate toward a distant mannequin. Combat/defence outputs become NOOP, so an
-# aim checkpoint can be fine-tuned without changing its policy head.
+# Movement training keeps the full action shape, including look and diagonal-run
+# actions needed to navigate toward a distant mannequin. Combat/defence outputs
+# become NOOP or their non-attacking movement equivalents.
 # SPRINT_OFF is also disabled: walking is never useful in this curriculum.
 MOVEMENT_SAFE_ACTIONS = ACTIONS.copy()
-for _index in (10, 11, 12, 14, 17, 19, 20, 21):
+for _index in (10, 12, 15, 17, 18, 19):
     MOVEMENT_SAFE_ACTIONS[_index] = "NOOP"
+MOVEMENT_SAFE_ACTIONS[33] = "FORWARD_STRAFE_LEFT"
+MOVEMENT_SAFE_ACTIONS[34] = "FORWARD_STRAFE_RIGHT"
 
 # During the aiming curriculum, leave the policy output dimension unchanged but
 # remove damaging actions.  This lets the learned network be resumed directly
 # for combat training later, instead of requiring a fragile policy conversion.
 _AIM_SAFE_ACTIONS = ACTIONS.copy()
 _AIM_SAFE_ACTIONS[10] = "NOOP"                 # ATTACK
-_AIM_SAFE_ACTIONS[17] = "FORWARD"              # FORWARD_ATTACK
-_AIM_SAFE_ACTIONS[19] = "JUMP"                 # JUMP_ATTACK
-_AIM_SAFE_ACTIONS[20] = "STRAFE_LEFT"          # STRAFE_LEFT_ATTACK
-_AIM_SAFE_ACTIONS[21] = "STRAFE_RIGHT"         # STRAFE_RIGHT_ATTACK
+_AIM_SAFE_ACTIONS[15] = "FORWARD"              # FORWARD_ATTACK
+_AIM_SAFE_ACTIONS[17] = "JUMP"                 # JUMP_ATTACK
+_AIM_SAFE_ACTIONS[18] = "STRAFE_LEFT"          # STRAFE_LEFT_ATTACK
+_AIM_SAFE_ACTIONS[19] = "STRAFE_RIGHT"         # STRAFE_RIGHT_ATTACK
+_AIM_SAFE_ACTIONS[33] = "FORWARD_STRAFE_LEFT"
+_AIM_SAFE_ACTIONS[34] = "FORWARD_STRAFE_RIGHT"
 
 # Survival curriculum: keep look/move/eat. Attack variants are remapped to their
 # non-attack locomotion equivalents so a low-HP flee policy cannot swing at the
@@ -62,11 +68,13 @@ _AIM_SAFE_ACTIONS[21] = "STRAFE_RIGHT"         # STRAFE_RIGHT_ATTACK
 # SWAP_TO_FOOD is aliased to EAT — combined "find golden apple and eat" path.
 _SURVIVAL_SAFE_ACTIONS = ACTIONS.copy()
 _SURVIVAL_SAFE_ACTIONS[10] = "NOOP"           # ATTACK
-_SURVIVAL_SAFE_ACTIONS[17] = "FORWARD"        # FORWARD_ATTACK
-_SURVIVAL_SAFE_ACTIONS[19] = "JUMP"           # JUMP_ATTACK
-_SURVIVAL_SAFE_ACTIONS[20] = "STRAFE_LEFT"    # STRAFE_LEFT_ATTACK
-_SURVIVAL_SAFE_ACTIONS[21] = "STRAFE_RIGHT"   # STRAFE_RIGHT_ATTACK
-_SURVIVAL_SAFE_ACTIONS[33] = "EAT"            # SWAP_TO_FOOD → combined EAT
+_SURVIVAL_SAFE_ACTIONS[15] = "FORWARD"        # FORWARD_ATTACK
+_SURVIVAL_SAFE_ACTIONS[17] = "JUMP"           # JUMP_ATTACK
+_SURVIVAL_SAFE_ACTIONS[18] = "STRAFE_LEFT"    # STRAFE_LEFT_ATTACK
+_SURVIVAL_SAFE_ACTIONS[19] = "STRAFE_RIGHT"   # STRAFE_RIGHT_ATTACK
+_SURVIVAL_SAFE_ACTIONS[31] = "EAT"            # SWAP_TO_FOOD → combined EAT
+_SURVIVAL_SAFE_ACTIONS[33] = "FORWARD_STRAFE_LEFT"
+_SURVIVAL_SAFE_ACTIONS[34] = "FORWARD_STRAFE_RIGHT"
 
 # Flee-aim curriculum: yaw-only actions. The agent cannot change pitch or use
 # fine-look actions, so exploration cannot turn into sky/ground staring.
@@ -75,7 +83,7 @@ FLEE_AIM_ACTIONS = [
 ]
 
 # Observation vector layout (fixed order -> stable feature indices).
-OBS_DIM = 26
+OBS_DIM = 24
 FLEE_AIM_OBS_DIM = OBS_DIM + 1
 
 
@@ -89,9 +97,7 @@ def _encode(obs: dict[str, Any], *, include_health_mode: bool = False) -> np.nda
         s["health"], s["absorption"], float(s["food"]), float(s["armor"]),
         1.0 if s["onGround"] else 0.0,
         1.0 if s["sprinting"] else 0.0,
-        1.0 if s["blocking"] else 0.0,
         s.get("attackStrength", 1.0),   # sword cooldown charge 0..1 (lets agent time swings)
-        s.get("shieldCooldown", 0.0),   # shield disabled cooldown 0..1 (e.g. after axe hit)
         # enemy block (zeros when absent)
         1.0 if e["present"] else 0.0,
         e["relPos"]["x"], e["relPos"]["y"], e["relPos"]["z"],
@@ -117,8 +123,12 @@ class PvpRlEnv(gym.Env):
                  aim_safe_actions: bool = False,
                  movement_only: bool = False,
                  survival_only: bool = False,
-                 flee_aim_only: bool = False):
+                 flee_aim_only: bool = False,
+                 aimer=None):
         super().__init__()
+        # Optional aim_net.Aimer: turns the view every tick alongside the policy's action.
+        self.aimer = aimer
+        self._last_obs: dict[str, Any] | None = None
         self.url = url
         self.max_steps = max_steps
         self.timeout = timeout
@@ -166,15 +176,18 @@ class PvpRlEnv(gym.Env):
             raw = self._ws.recv(timeout=self.timeout)
             msg = json.loads(raw)
             if msg.get("type") == "observation":
+                self._last_obs = msg["data"]
                 return msg["data"]
             # events/acks/errors are informational between observations
 
     def _send_action(self, action_name: str) -> dict[str, Any]:
         self._seq += 1
-        self._ws.send(json.dumps({
-            "type": "action", "id": self._seq,
-            "action": action_name, "ticks": 1,
-        }))
+        message = {"type": "action", "id": self._seq, "action": action_name, "ticks": 1}
+        if self.aimer is not None and self._last_obs is not None:
+            turn = self.aimer.turn(self._last_obs)
+            if turn is not None:
+                message["yaw"], message["pitch"] = turn
+        self._ws.send(json.dumps(message))
         return self._next_observation()
 
     def _randomize_aim(self, obs: dict[str, Any]) -> dict[str, Any]:
@@ -215,6 +228,9 @@ class PvpRlEnv(gym.Env):
         if self.flee_aim_only:
             self._set_aim_gated_training(True)
         self._ws.send(json.dumps({"type": "reset"}))
+        self._last_obs = None
+        if self.aimer is not None:
+            self.aimer.reset()
         self._steps = 0
         obs = self._next_observation()
         # After every episode reset, re-lock the flee reference (armor stand) the same
@@ -322,6 +338,119 @@ class AimCurriculum(gym.Wrapper):
         return obs, reward, terminated, truncated, info
 
 
+class StrafingCurriculum(gym.Wrapper):
+    """Train charged, evasive sword attacks without changing the source checkpoint."""
+
+    MIN_ATTACK_CHARGE = 0.848
+    SPACING = (2.2, 3.2)
+    ATTACK_FALLBACKS = {
+        10: 0,   # ATTACK -> NOOP
+        15: 1,   # FORWARD_ATTACK -> FORWARD
+        17: 30,  # JUMP_ATTACK -> JUMP_SPRINT
+        18: 3,   # STRAFE_LEFT_ATTACK -> STRAFE_LEFT
+        19: 4,   # STRAFE_RIGHT_ATTACK -> STRAFE_RIGHT
+        33: 35,  # FORWARD_STRAFE_LEFT_ATTACK -> movement equivalent
+        34: 36,  # FORWARD_STRAFE_RIGHT_ATTACK -> movement equivalent
+    }
+    ATTACK_ACTIONS = frozenset(ATTACK_FALLBACKS)
+
+    def __init__(self, env: PvpRlEnv):
+        super().__init__(env)
+        self._last_direction = 0
+        self._same_direction_steps = 0
+        self._strafe_attack_count = 0
+        self._strafe_switch_count = 0
+        self._charged_attack_count = 0
+        self._undercharged_attack_count = 0
+        self._critical_window_attack_count = 0
+        self._falling_hit_count = 0
+        self._previous_raw: dict[str, Any] | None = None
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self._last_direction = 0
+        self._same_direction_steps = 0
+        self._strafe_attack_count = 0
+        self._strafe_switch_count = 0
+        self._charged_attack_count = 0
+        self._undercharged_attack_count = 0
+        self._critical_window_attack_count = 0
+        self._falling_hit_count = 0
+        self._previous_raw = info["raw"]
+        return obs, info
+
+    def step(self, action):
+        requested_index = int(action)
+        requested_action = self.env.actions[requested_index]
+        previous = self._previous_raw or {}
+        previous_self = previous.get("self", {})
+        previous_velocity = previous_self.get("vel", {})
+        charge = float(previous_self.get("attackStrength", 1.0))
+        falling = (not bool(previous_self.get("onGround", True))
+                   and float(previous_velocity.get("y", 0.0)) < -0.001)
+        is_attack = requested_index in self.ATTACK_ACTIONS
+        undercharged = is_attack and charge < self.MIN_ATTACK_CHARGE
+        critical_setup = requested_action == "JUMP_ATTACK" and not falling
+        allowed_attack = is_attack and not undercharged and not critical_setup
+        effective_index = requested_index
+        if is_attack and not allowed_attack:
+            effective_index = self.ATTACK_FALLBACKS[requested_index]
+
+        obs, reward, terminated, truncated, info = self.env.step(effective_index)
+        enemy = info["raw"]["enemy"]
+        action_name = self.env.last_action_name
+        direction = (1 if "STRAFE_LEFT" in action_name else
+                     -1 if "STRAFE_RIGHT" in action_name else 0)
+        distance = float(enemy["distance"]) if enemy["present"] else float("inf")
+        in_combat_range = bool(enemy["present"]) and distance <= 5.0
+        shaping = 0.0
+        switched = False
+
+        if in_combat_range and direction:
+            shaping += 0.025
+            if action_name.endswith("_ATTACK"):
+                shaping += 0.025
+            if direction == self._last_direction:
+                self._same_direction_steps += 1
+            else:
+                switched = self._last_direction != 0 and self._same_direction_steps >= 3
+                if switched:
+                    shaping += 0.04
+                self._last_direction = direction
+                self._same_direction_steps = 1
+        else:
+            self._last_direction = 0
+            self._same_direction_steps = 0
+
+        # Fight from the edge of reach instead of hugging the target.
+        if in_combat_range and self.SPACING[0] <= distance <= self.SPACING[1]:
+            shaping += 0.03
+        info["strafe_attack"] = (
+            in_combat_range and direction != 0 and action_name.endswith("_ATTACK"))
+        info["strafe_switch"] = switched
+        damage_dealt = float(info["raw"]["reward"].get("damageDealt", 0.0))
+        falling_hit = allowed_attack and falling and damage_dealt > 0.0
+        if falling_hit:
+            shaping += 0.5
+        self._strafe_attack_count += int(info["strafe_attack"])
+        self._strafe_switch_count += int(switched)
+        self._charged_attack_count += int(allowed_attack)
+        self._undercharged_attack_count += int(undercharged)
+        self._critical_window_attack_count += int(allowed_attack and falling)
+        self._falling_hit_count += int(falling_hit)
+        info["requested_action"] = requested_action
+        info["attack_charge_before"] = charge
+        info["falling_before_attack"] = falling
+        info["charged_attack_count"] = self._charged_attack_count
+        info["undercharged_attack_count"] = self._undercharged_attack_count
+        info["critical_window_attack_count"] = self._critical_window_attack_count
+        info["falling_hit_count"] = self._falling_hit_count
+        info["strafe_attack_count"] = self._strafe_attack_count
+        info["strafe_switch_count"] = self._strafe_switch_count
+        self._previous_raw = info["raw"]
+        return obs, reward + shaping, terminated, truncated, info
+
+
 class MovementCurriculum(gym.Wrapper):
     """Reward sprint-jumping progress toward the explicitly targeted mannequin."""
 
@@ -367,10 +496,9 @@ class MovementCurriculum(gym.Wrapper):
             jump_sprint_bonus = (0.08 if self.env.last_action_name == "JUMP_SPRINT"
                                  and sprinting and speed > 0.15 else 0.0)
             # Walking is unused in PvP. Punish horizontal motion without sprint when
-            # Minecraft would allow sprint (food > 6, not sneaking/blocking).
+            # Minecraft would allow sprint (food > 6, not sneaking).
             can_sprint = (int(raw["self"]["food"]) > 6
-                          and not bool(raw["self"].get("sneaking", False))
-                          and not bool(raw["self"]["blocking"]))
+                          and not bool(raw["self"].get("sneaking", False)))
             walk_penalty = (-0.08 if can_sprint and not sprinting and speed > 0.08
                             else 0.0)
             if distance > 2.0 and progress <= 0.01:
@@ -546,8 +674,7 @@ class SurvivalCurriculum(gym.Wrapper):
             sprint_bonus -= 0.12  # sprinting toward the threat
 
         can_sprint = (int(self_state["food"]) > 6
-                      and not bool(self_state.get("sneaking", False))
-                      and not bool(self_state.get("blocking", False)))
+                      and not bool(self_state.get("sneaking", False)))
         walk_penalty = (-0.08 if can_sprint and not sprinting and speed > 0.08
                         and moving_away else 0.0)
 

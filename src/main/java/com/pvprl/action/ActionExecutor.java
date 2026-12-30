@@ -11,6 +11,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.phys.EntityHitResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,7 +35,6 @@ public final class ActionExecutor {
     private int holdTicksRemaining = 0;
     private boolean sprintLatched = false;
     private boolean crouchLatched = false;
-    private boolean shieldLatched = false;
     /**
      * JUMP_SPRINT / JUMP_ATTACK must already be sprinting on the ground before the jump,
      * or Minecraft treats it as a normal walk-jump. When the agent requests a sprint-jump
@@ -49,10 +49,6 @@ public final class ActionExecutor {
     private boolean driving = false;
     /** Charge level of the most recent swing (-1 = none since last consumed). */
     private float lastAttackStrength = -1.0f;
-    /** Whether an attack was attempted while the player had their shield raised. */
-    private boolean attackWhileBlocking = false;
-    /** Whether shield was commanded while disabled on cooldown (e.g. from an axe hit). */
-    private boolean shieldOnCooldownAttempt = false;
     /** Latched while the agent is actively eating (EAT action). Released when use completes. */
     private boolean eatingLatched = false;
     /** True once vanilla {@code isUsingItem} has been observed during the current eat latch. */
@@ -74,6 +70,33 @@ public final class ActionExecutor {
     private float maxPitchDegrees = 90.0f;
     /** Default PvP / aim-gated pitch clamp (eye-level band with room to track a torso). */
     public static final float PVP_MAX_PITCH_DEGREES = 40.0f;
+
+    /** Largest continuous view turn accepted per tick, in degrees on either axis. */
+    private static final float MAX_TURN_DEGREES = 30.0f;
+    private float pendingYaw;
+    private float pendingPitch;
+
+    /** Raw key mode: bit 0 forward, 1 back, 2 left, 3 right, 4 jump, 5 sprint, 6 attack. */
+    private int keyMask = -1;
+    private boolean keyAttackPending;
+    private int missTicks;
+
+    /** Drives the keys exactly as given, or returns to named actions when negative. */
+    public void keys(int mask) {
+        keyMask = mask;
+        keyAttackPending = mask >= 0 && (mask & 64) != 0;
+    }
+
+    /** Queues a one-off view turn (degrees) to apply on the next tick. */
+    public void turn(float yaw, float pitch) {
+        pendingYaw = clampTurn(yaw);
+        pendingPitch = clampTurn(pitch);
+    }
+
+    private static float clampTurn(float degrees) {
+        return Float.isFinite(degrees)
+                ? Math.max(-MAX_TURN_DEGREES, Math.min(MAX_TURN_DEGREES, degrees)) : 0.0f;
+    }
 
     /**
      * Requests an action, replacing any currently held one. This also takes control of the
@@ -130,6 +153,8 @@ public final class ActionExecutor {
             case JUMP_ATTACK -> DiscreteAction.JUMP;
             case STRAFE_LEFT_ATTACK -> DiscreteAction.STRAFE_LEFT;
             case STRAFE_RIGHT_ATTACK -> DiscreteAction.STRAFE_RIGHT;
+            case FORWARD_STRAFE_LEFT_ATTACK -> DiscreteAction.STRAFE_LEFT;
+            case FORWARD_STRAFE_RIGHT_ATTACK -> DiscreteAction.STRAFE_RIGHT;
             default -> a.attack ? DiscreteAction.NOOP : a;
         };
     }
@@ -158,8 +183,13 @@ public final class ActionExecutor {
         }
 
         boolean holdActive = holdTicksRemaining > 0;
-        boolean latched = sprintLatched || crouchLatched || shieldLatched
-                || pendingSprintJump || eatingLatched;
+        if (missTicks > 0) {
+            missTicks--;
+        }
+        if (keyMask >= 0 && holdActive) {
+            return;     // driven from startTick
+        }
+        boolean latched = sprintLatched || crouchLatched || pendingSprintJump || eatingLatched;
 
         // Idle: nothing to drive. Release once (to clear any lingering press) then stay out
         // of the way so the human player retains full control of the keyboard.
@@ -177,12 +207,11 @@ public final class ActionExecutor {
         if (eatRequested) {
             swapToFood(player);
             eatingLatched = true;
-            shieldLatched = false;
             crouchLatched = false;
         }
 
         // While eating: only locomotion (move / jump / sprint) is applied. Look, attack,
-        // shield, crouch, and re-triggered EAT are treated as NOOP so the use animation
+        // crouch, and re-triggered EAT are treated as NOOP so the use animation
         // is not cancelled — the agent can still flee while finishing the apple.
         boolean eating = eatingLatched;
 
@@ -243,6 +272,14 @@ public final class ActionExecutor {
         opt.keyRight.setDown(a.right);
         opt.keyJump.setDown(jump);
 
+        if (!eating && (pendingYaw != 0.0f || pendingPitch != 0.0f)) {
+            player.setYRot(player.getYRot() + pendingYaw);
+            player.setXRot(Math.max(-maxPitchDegrees,
+                    Math.min(maxPitchDegrees, player.getXRot() + pendingPitch)));
+        }
+        pendingYaw = 0.0f;
+        pendingPitch = 0.0f;
+
         if (!eating) {
             // Crouch latch (sticky until explicitly toggled off by agent).
             switch (a.crouch) {
@@ -254,30 +291,9 @@ public final class ActionExecutor {
         opt.keyShift.setDown(crouchLatched);
         player.setShiftKeyDown(crouchLatched);
 
-        if (!eating) {
-            // Shield latch: controlled directly by the AI via BLOCK_ON / BLOCK_OFF actions.
-            switch (a.shield) {
-                case ON -> shieldLatched = true;
-                case OFF -> shieldLatched = false;
-                case NONE -> { /* keep latch */ }
-            }
-        } else {
-            shieldLatched = false;
-        }
-
-        net.minecraft.world.item.ItemStack shieldItem = player.getOffhandItem().is(Items.SHIELD)
-                ? player.getOffhandItem() : player.getMainHandItem();
-        boolean shieldDisabled = player.getCooldowns().isOnCooldown(shieldItem);
-
-        if (shieldLatched && shieldDisabled) {
-            // Shield is disabled (e.g. from an axe hit)! Cannot raise shield.
-            shieldOnCooldownAttempt = true;
-            shieldLatched = false;
-        }
-
         if (eating) {
             // Keep right-click held until vanilla finishes the eat animation.
-            // Movement keys above stay live; look/attack/shield/crouch are NOOP'd.
+            // Movement keys above stay live; look/attack/crouch are NOOP'd.
             opt.keyUse.setDown(true);
             if (mc.gameMode != null && !player.isUsingItem()) {
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
@@ -296,21 +312,13 @@ public final class ActionExecutor {
                 opt.keyUse.setDown(false);
             }
         } else {
-            opt.keyUse.setDown(shieldLatched && !shieldDisabled);
-            if (shieldLatched && !shieldDisabled) {
-                if (mc.gameMode != null && !player.isUsingItem()) {
-                    InteractionHand hand = player.getOffhandItem().is(Items.SHIELD)
-                            ? InteractionHand.OFF_HAND
-                            : InteractionHand.MAIN_HAND;
-                    mc.gameMode.useItem(player, hand);
-                }
-            } else if (player.isUsingItem() && mc.gameMode != null) {
+            opt.keyUse.setDown(false);
+            if (player.isUsingItem() && mc.gameMode != null) {
                 mc.gameMode.releaseUsingItem(player);
             }
 
             // Attack: when the AI commands an attack, execute vanilla melee swing.
             if (a.attack) {
-                shieldLatched = false;
                 opt.keyUse.setDown(false);
                 if (player.isUsingItem() && mc.gameMode != null) {
                     mc.gameMode.releaseUsingItem(player);
@@ -340,6 +348,53 @@ public final class ActionExecutor {
         if (holdTicksRemaining > 0) {
             holdTicksRemaining--;
         }
+    }
+
+    /**
+     * Key mode runs before the game's own tick, like a human's input, so a key pressed in
+     * reply to an observation moves the player on the very next tick.
+     */
+    public void startTick(Minecraft mc) {
+        if (keyMask >= 0 && holdTicksRemaining > 0 && mc.player != null && mc.options != null) {
+            tickKeys(mc, mc.player, mc.options);
+        }
+    }
+
+    /**
+     * Presses keys and lets vanilla decide what they do: sprint is never forced, so
+     * techniques that depend on releasing forward behave as they do for a human.
+     */
+    private void tickKeys(Minecraft mc, LocalPlayer player, Options opt) {
+        if (player.isDeadOrDying()) {
+            player.respawn();
+            return;
+        }
+        opt.keyUp.setDown((keyMask & 1) != 0);
+        opt.keyDown.setDown((keyMask & 2) != 0);
+        opt.keyLeft.setDown((keyMask & 4) != 0);
+        opt.keyRight.setDown((keyMask & 8) != 0);
+        opt.keyJump.setDown((keyMask & 16) != 0);
+        opt.keySprint.setDown((keyMask & 32) != 0);
+        player.setYRot(player.getYRot() + pendingYaw);
+        player.setXRot(Math.max(-90.0f, Math.min(90.0f, player.getXRot() + pendingPitch)));
+        pendingYaw = 0.0f;
+        pendingPitch = 0.0f;
+        if (keyAttackPending && missTicks == 0) {
+            // Pick again: the view has just turned and the game's own crosshair is stale.
+            Entity target = player.raycastHitResult(1.0f, player) instanceof EntityHitResult hit
+                    ? hit.getEntity() : null;
+            lastAttackStrength = player.getAttackStrengthScale(0.0f);
+            player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+            if (target != null && isAttackable(target, player) && mc.gameMode != null) {
+                mc.gameMode.attack(player, target);
+            } else {
+                // Same penalty as a human's missed click.
+                player.resetAttackStrengthTicker();
+                missTicks = 10;
+            }
+        }
+        keyAttackPending = false;
+        holdTicksRemaining--;
     }
 
     /**
@@ -380,15 +435,17 @@ public final class ActionExecutor {
         holdTicksRemaining = 0;
         sprintLatched = false;
         crouchLatched = false;
-        shieldLatched = false;
         pendingSprintJump = false;
         sprintJumpWindupTicks = 0;
-        attackWhileBlocking = false;
-        shieldOnCooldownAttempt = false;
         eatingLatched = false;
         eatUseStarted = false;
         eatCompleted = false;
         driving = false;
+        keyMask = -1;
+        keyAttackPending = false;
+        missTicks = 0;
+        pendingYaw = 0.0f;
+        pendingPitch = 0.0f;
     }
 
     /**
@@ -422,30 +479,6 @@ public final class ActionExecutor {
             d += 360.0f;
         }
         return d;
-    }
-
-    /**
-     * Returns whether an attack was attempted while holding up a shield since the last call,
-     * resetting the flag.
-     *
-     * @return {@code true} if an attack was attempted while blocking
-     */
-    public boolean consumeAttackWhileBlocking() {
-        boolean val = attackWhileBlocking;
-        attackWhileBlocking = false;
-        return val;
-    }
-
-    /**
-     * Returns whether shield blocking was attempted while the shield is on cooldown (disabled by axe),
-     * resetting the flag.
-     *
-     * @return {@code true} if blocking was attempted while shield is disabled
-     */
-    public boolean consumeShieldOnCooldownAttempt() {
-        boolean val = shieldOnCooldownAttempt;
-        shieldOnCooldownAttempt = false;
-        return val;
     }
 
     /**

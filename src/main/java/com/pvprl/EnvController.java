@@ -271,6 +271,35 @@ public final class EnvController {
         return PvpRlEnv.cfg().arena().targetEntity();
     }
 
+    /**
+     * Puts both duellists in the conditions the duel policy trained for: survival, diamond
+     * armor and sword without enchantments, full health, no natural regeneration. Replaces what
+     * they wear and hold; the rest of the inventory is left alone.
+     */
+    private void setUpDuel(String opponent) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        // Names go into server commands, so accept only what a player name can contain.
+        if (player == null || player.connection == null
+                || opponent == null || !opponent.matches("[A-Za-z0-9_]{1,16}")) {
+            return;
+        }
+        player.connection.sendCommand("gamerule natural_health_regeneration false");
+        for (String name : new String[] {player.getScoreboardName(), opponent}) {
+            player.connection.sendCommand("gamemode survival " + name);
+            player.connection.sendCommand("effect clear " + name);
+            player.connection.sendCommand("effect give " + name + " minecraft:instant_health 1 10 true");
+            player.connection.sendCommand("effect give " + name + " minecraft:saturation 1 10 true");
+            String[][] kit = {
+                    {"armor.head", "diamond_helmet"}, {"armor.chest", "diamond_chestplate"},
+                    {"armor.legs", "diamond_leggings"}, {"armor.feet", "diamond_boots"},
+                    {"weapon.mainhand", "diamond_sword[unbreakable={}]"}};
+            for (String[] slot : kit) {
+                player.connection.sendCommand("item replace entity " + name + " " + slot[0]
+                        + " with minecraft:" + slot[1]);
+            }
+        }
+    }
+
     /** Enables/disables the non-combat mannequin curriculum for the connected trainer. */
     private void setMovementTraining(boolean enabled) {
         movementTraining = enabled;
@@ -527,6 +556,7 @@ public final class EnvController {
         player.connection.sendCommand("kill @e[type=minecraft:husk]");
         player.connection.sendCommand("summon " + type + " "
                 + ArenaReset.surfaceTargetPosition(player, dist));
+        ArenaReset.applyTargetTrainingEffects(player.connection, type, arena.targetResistance());
         PvpRlEnv.LOGGER.info("Summoned {} sparring target.", type);
         return true;
     }
@@ -548,6 +578,18 @@ public final class EnvController {
         // control is already the only mode, so this is intentionally a true compatibility no-op.
         PvpRlEnv.LOGGER.info("Opponent command ignored: the policy already controls the local survival player.");
         return true;
+    }
+
+    /** Applies queued commands before the game's own tick; see ActionExecutor#startTick. */
+    public void startTick() {
+        Minecraft mc = Minecraft.getInstance();
+        if (!running || server == null || mc.player == null || mc.level == null || resetStage != 0) {
+            return;
+        }
+        for (PendingAction pending : server.drainInbound()) {
+            handle(pending);
+        }
+        executor.startTick(mc);
     }
 
     /**
@@ -636,11 +678,6 @@ public final class EnvController {
             return;
         }
 
-        // ── Apply queued commands on the main thread ──────────────────────
-        for (PendingAction pending : server.drainInbound()) {
-            handle(pending);
-        }
-
         // Refresh on the 20s schedule, or earlier only if the stand is gone *and* a full
         // interval has passed since the last summon. The old 20-tick missing cooldown
         // re-summoned ~every second while the client was still syncing the entity/tags.
@@ -715,8 +752,6 @@ public final class EnvController {
 
             float attackStrength = executor.consumeAttackStrength();
             boolean onTarget = ActionExecutor.isCrosshairOnTarget(mc);
-            boolean attackWhileBlocking = executor.consumeAttackWhileBlocking();
-            boolean shieldOnCooldown = executor.consumeShieldOnCooldownAttempt();
             // Low-HP survival: flee rewards only. Combat aim/on-target must not raise the
             // debug score while the agent should be running from the armor stand.
             boolean survivalFlee = survivalTraining
@@ -733,7 +768,7 @@ public final class EnvController {
                         attackStrength, eatingNow);
             } else {
                 rs = reward.update(preview.self(), preview.enemy(), cfg,
-                        attackStrength, onTarget, attackWhileBlocking, shieldOnCooldown);
+                        attackStrength, onTarget, preview.nearby());
             }
             Observation obs = new Observation(
                     preview.tick(), preview.self(), preview.enemy(), preview.nearby(), rs);
@@ -841,6 +876,10 @@ public final class EnvController {
     private void handle(PendingAction pending) {
         Protocol.Inbound msg = pending.message();
         WebSocket conn = pending.conn();
+        // The trainer may have quit since queueing this; replying to a closed socket throws.
+        if (!conn.isOpen()) {
+            return;
+        }
         switch (msg.type()) {
             case ACTION -> {
                 DiscreteAction a = DiscreteAction.resolve(msg.action());
@@ -849,6 +888,8 @@ public final class EnvController {
                     return;
                 }
                 executor.request(a, msg.ticks());
+                executor.turn(msg.yawDelta(), msg.pitchDelta());
+                executor.keys(msg.keys());
                 if (msg.id() >= 0) {
                     conn.send(Protocol.ack(msg.id()));
                 }
@@ -877,6 +918,7 @@ public final class EnvController {
                     conn.send(Protocol.ack(msg.id()));
                 }
             }
+            case DUEL_SETUP -> setUpDuel(msg.player());
             case RESET -> {
                 requestReset();
                 if (msg.id() >= 0) {

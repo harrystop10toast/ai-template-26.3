@@ -12,7 +12,6 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -89,12 +88,6 @@ public final class ObservationCollector {
             effects.add(new EffectDto(effectId(e), e.getAmplifier(), e.getDuration()));
         }
         double toughness = p.getAttributeValue(Attributes.ARMOR_TOUGHNESS);
-        ItemStack shield = p.getOffhandItem().is(Items.SHIELD) ? p.getOffhandItem() : p.getMainHandItem();
-        // Item cooldowns belong to a connected player. A server-owned husk is a
-        // LivingEntity, so it has no cooldown tracker to query.
-        float shieldCooldown = p instanceof LocalPlayer local
-                ? local.getCooldowns().getCooldownPercent(shield, 0.0f)
-                : 0.0f;
         return new SelfState(
                 Vec3Dto.of(p.position()),
                 Vec3Dto.of(p.getDeltaMovement()),
@@ -112,9 +105,7 @@ public final class ObservationCollector {
                 p.onGround(),
                 p.isSprinting(),
                 p.isShiftKeyDown(),
-                p.isBlocking(),
                 p instanceof LocalPlayer local ? local.getAttackStrengthScale(0.0f) : 1.0f,
-                shieldCooldown,
                 effects
         );
     }
@@ -152,8 +143,10 @@ public final class ObservationCollector {
                 target.getArmorValue(),
                 itemId(target.getMainHandItem()),
                 target.isSprinting(),
-                target.isUsingItem(),
-                hasLineOfSight(self, target, level)
+                hasLineOfSight(self, target, level),
+                wrapDegrees(target.getYRot()),
+                target.onGround(),
+                target.isSwinging()
         );
     }
 
@@ -290,6 +283,7 @@ public final class ObservationCollector {
                 continue;
             }
             out.add(new EntityBrief(
+                    e.getStringUUID(),
                     EntityType.getKey(e.getType()).toString(),
                     self.distanceTo(e),
                     Vec3Dto.of(Vec3Dto.diffVec(e.position(), self.position()))));

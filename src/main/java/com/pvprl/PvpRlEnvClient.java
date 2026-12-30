@@ -19,7 +19,17 @@ public class PvpRlEnvClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        ClientTickEvents.END_CLIENT_TICK.register(client -> controller.tick());
+        // PVPRL_AUTOSTART=1 opens the socket as soon as a world is joined, so unattended
+        // runs (with --quickPlaySingleplayer) do not need "/pvprl start" typed in chat.
+        boolean[] autoStart = {"1".equals(System.getenv("PVPRL_AUTOSTART"))};
+        ClientTickEvents.START_CLIENT_TICK.register(client -> controller.startTick());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (autoStart[0] && client.player != null && client.level != null) {
+                autoStart[0] = false;
+                controller.start();
+            }
+            controller.tick();
+        });
 
         PvpRlCommands commands = new PvpRlCommands(controller);
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->

@@ -19,7 +19,6 @@ package com.pvprl.obs;
  * @param armor       target armor points
  * @param heldItem    registry id of the target's held main-hand item
  * @param sprinting   whether the target is sprinting
- * @param blocking    whether the target is actively using an item
  * @param lineOfSight whether an unobstructed eye-to-eye ray exists
  */
 public record EnemyState(
@@ -35,12 +34,14 @@ public record EnemyState(
         int armor,
         String heldItem,
         boolean sprinting,
-        boolean blocking,
-        boolean lineOfSight
+        boolean lineOfSight,
+        float yaw,
+        boolean onGround,
+        boolean swinging
 ) {
     /** @return a neutral "no target" state. */
     public static EnemyState absent() {
         Vec3Dto zero = new Vec3Dto(0, 0, 0);
-        return new EnemyState(false, "", "", zero, zero, 0, 0, 0, 0, 0, "", false, false, false);
+        return new EnemyState(false, "", "", zero, zero, 0, 0, 0, 0, 0, "", false, false, 0, true, false);
     }
 }
