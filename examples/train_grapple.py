@@ -181,20 +181,25 @@ class SelfPlay(SW.SelfPlay):
             short = drill & (sim.age >= 100) & (sim.health[:n] > 0) & (sim.health[n:] > 0)
             sim.age[short] = sim.max_ticks
 
-            self.extra = self.extra + (
-                AIM * gain
-                + 0.10 * (aiming & after["lined"]).float()
-                + 4.0 * tele.float()
-                + 1.6 * follow.float()
-                + 0.35 * lined_throw.float()
-                + 0.04 * wait_ok.float()
-            )
-            self.healed = (self.healed
-                           + 0.45 * tele.float()
-                           + 0.18 * follow.float()
-                           - MISS * unaimed.float()
-                           - 0.45 * MISS * floor.float()
-                           + 2.8 * (short & (self.pg_tp > 0)).float())
+            tele_only = os.environ.get("GRAPPLE_TELE_ONLY", "0") == "1"
+            if tele_only:
+                self.extra = self.extra + 3.5 * tele.float() + 1.2 * follow.float()
+                self.healed = self.healed + 0.25 * tele.float()
+            else:
+                self.extra = self.extra + (
+                    AIM * gain
+                    + 0.10 * (aiming & after["lined"]).float()
+                    + 4.0 * tele.float()
+                    + 1.6 * follow.float()
+                    + 0.35 * lined_throw.float()
+                    + 0.04 * wait_ok.float()
+                )
+                self.healed = (self.healed
+                               + 0.45 * tele.float()
+                               + 0.18 * follow.float()
+                               - MISS * unaimed.float()
+                               - 0.45 * MISS * floor.float()
+                               + 2.8 * (short & (self.pg_tp > 0)).float())
             return result
 
         sim.step = watched

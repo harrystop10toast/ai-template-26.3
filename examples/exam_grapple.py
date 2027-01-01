@@ -17,7 +17,7 @@ from train_arsenal import act
 def isolated(policy, n=300, hard=False, temperature=0.3, deterministic=False, ticks=90):
     sim = ArsenalSim(n)
     sim.reset(torch.ones(n, dtype=torch.bool), varied=False)
-    sim.late[:] = 0.0
+    sim.late[:] = 0.1
     heading = torch.rand(n) * 2 * torch.pi
     way = torch.stack([torch.cos(heading), torch.zeros(n), torch.sin(heading)], 1)
     side = torch.stack([-way[:, 2], torch.zeros(n), way[:, 0]], 1)

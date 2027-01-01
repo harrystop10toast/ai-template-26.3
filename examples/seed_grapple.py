@@ -25,34 +25,40 @@ YAW_T = torch.tensor(YAW_BINS)
 PITCH_T = torch.tensor(PITCH_BINS)
 
 
-def collect_intercept_demos(n=1600, hard=False, exam_like=False):
+def collect_intercept_demos(n=1600, hard=False, exam_like=False, high=False):
     sim = ArsenalSim(n)
     sim.reset(torch.ones(n, dtype=torch.bool), varied=False)
     sim.late[:] = 0.0
     heading = torch.rand(n) * 2 * torch.pi
     way = torch.stack([torch.cos(heading), torch.zeros(n), torch.sin(heading)], 1)
     side = torch.stack([-way[:, 2], torch.zeros(n), way[:, 0]], 1)
-    if exam_like:
+    if high:
+        flat = 3.0 + torch.rand(n) * 10.0
+        opp_high = 16.0 + torch.rand(n) * 16.0
+        yaw_span, pitch0, strafe = 50.0, 0.0, 0.20
+        vy = torch.rand(n) * 1.0
+        pearl_hand = 0.50
+    elif exam_like:
         flat = 3.0 + torch.rand(n) * 7.0
-        high = 8.0 + torch.rand(n) * 16.0
+        opp_high = 8.0 + torch.rand(n) * 16.0
         yaw_span, pitch0, strafe = 40.0, 0.0, 0.12
         vy = 0.2 + torch.rand(n) * 0.8
         pearl_hand = 0.45
     elif hard:
         flat = 4.0 + torch.rand(n) * 8.0
-        high = 8.0 + torch.rand(n) * 12.0
+        opp_high = 8.0 + torch.rand(n) * 12.0
         yaw_span, pitch0, strafe = 80.0, 15.0, 0.40
         vy = 0.15 + torch.rand(n) * 0.80
         pearl_hand = 0.55
     else:
         flat = 3.0 + torch.rand(n) * 4.0
-        high = 6.5 + torch.rand(n) * 6.0
+        opp_high = 6.5 + torch.rand(n) * 6.0
         yaw_span, pitch0, strafe = 30.0, -10.0, 0.08
         vy = 0.15 + torch.rand(n) * 0.40
         pearl_hand = 0.80
     sim.pos[:n] = 0.0
     sim.pos[n:] = way * flat[:, None]
-    sim.pos[n:, 1] = high
+    sim.pos[n:, 1] = opp_high
     sim.vel[:] = 0.0
     sim.vel[n:, 1] = vy
     sim.vel[n:] += side * ((torch.rand(n) - 0.5) * strafe)[:, None]
@@ -63,7 +69,7 @@ def collect_intercept_demos(n=1600, hard=False, exam_like=False):
     sim.yaw[n:] = facing + 180.0
     sim.pitch[:n], sim.pitch[n:] = pitch0, 20.0
     sim.health[:] = 20.0
-    if exam_like:
+    if exam_like or high:
         sim.hold(torch.arange(n), torch.where(torch.rand(n) < pearl_hand, torch.full((n,), PEARL),
                                              torch.full((n,), SWORD)))
     else:
@@ -130,7 +136,7 @@ def collect_intercept_demos(n=1600, hard=False, exam_like=False):
     obs_all = torch.stack(obs_buf, 0)[:, keep]
     act_all = torch.stack(act_buf, 0)[:, keep]
     msk_all = torch.stack(alive_buf, 0)[:, keep]
-    tag = "EXAM" if exam_like else ("HARD" if hard else "EASY")
+    tag = "HIGH" if high else ("EXAM" if exam_like else ("HARD" if hard else "EASY"))
     print(f"  {tag} GRAPPLE demos: {int(tp_hit.sum())}/{n} hits, "
           f"{int(msk_all.sum())} samples", flush=True)
     return obs_all[msk_all], act_all[msk_all]
@@ -145,10 +151,11 @@ def main():
     policy = model.policy
 
     print("Collecting intercept grapple demonstrations...", flush=True)
-    demos = [collect_intercept_demos(1400, hard=False),
-             collect_intercept_demos(1400, hard=True),
-             collect_intercept_demos(1400, exam_like=True)]
-    target_n = 12000
+    demos = [collect_intercept_demos(1200, hard=False),
+             collect_intercept_demos(1200, hard=True),
+             collect_intercept_demos(1200, exam_like=True),
+             collect_intercept_demos(1400, high=True)]
+    target_n = 11000
     demo_obs, demo_act = [], []
     for o, a in demos:
         idx = torch.randint(0, len(o), (target_n,))
