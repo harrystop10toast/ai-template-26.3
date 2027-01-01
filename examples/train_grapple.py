@@ -40,8 +40,8 @@ SHARES = {k: v * (cap / total) for k, v in BASE.items()}
 T.DRILL_SHARES = SHARES
 
 prev_prop, prev_set_up = SW.prop, SW.set_up_drills
-MISS = float(os.environ.get("GRAPPLE_MISS", "0.55"))
-AIM = float(os.environ.get("GRAPPLE_AIM", "0.18"))
+MISS = float(os.environ.get("GRAPPLE_MISS", "0.12"))
+AIM = float(os.environ.get("GRAPPLE_AIM", "0.22"))
 
 
 def prop(kind, sim, rows):
@@ -157,7 +157,7 @@ class SelfPlay(SW.SelfPlay):
             opp_air = ~sim.on_ground[n:] | (sim.pos[n:, 1] > 3.0)
             ready = opp_air & ~sim.pearl_on[:n] & (sim.pearl_cd[:n] <= 0) & (sim.pearls[:n] > 0)
             drill = (self.kinds == EASY) | (self.kinds == MID) | (self.kinds == HARD)
-            aiming = ready & (drill | (sim.slot[:n] == PEARL))
+            aiming = ready & drill
             gain = torch.where(aiming, (self.pg_err - err_after).clamp(min=0.0, max=30.0), 0.0)
             self.pg_err = torch.where(aiming, err_after, self.pg_err)
 
@@ -171,11 +171,12 @@ class SelfPlay(SW.SelfPlay):
                       & (sim.pos[n:, 1] > 3.0) & (self.pg_hit < 2.0) & (self.pg_tp > 0))
             self.pg_hit += follow.float()
 
-            unaimed = threw & opp_air & ((err_before > 22.0) | (before["miss"] > 1.6)
-                                         | (before["pitch_err"].abs() > 12.0))
+            # Tax wild throws only on the curriculum drills, so full fights keep throwing.
+            unaimed = drill & threw & opp_air & ((err_before > 22.0) | (before["miss"] > 1.6)
+                                                 | (before["pitch_err"].abs() > 12.0))
             lined_throw = threw & opp_air & (err_before < 14.0) & (before["miss"] < 1.2)
-            floor = landed & ~caught & ~tele & (sim.pos[:n, 1] <= 0.5) & opp_air
-            wait_ok = aiming & (err_after > 18.0) & ~threw
+            floor = drill & landed & ~caught & ~tele & (sim.pos[:n, 1] <= 0.5) & opp_air
+            wait_ok = drill & aiming & (err_after > 18.0) & ~threw
 
             short = drill & (sim.age >= 100) & (sim.health[:n] > 0) & (sim.health[n:] > 0)
             sim.age[short] = sim.max_ticks
