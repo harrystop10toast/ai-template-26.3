@@ -37,6 +37,9 @@ pvprl_*.vecnormalize.pkl
 # fabric
 
 run/
+run2/
+run-server/
+run-fight/
 
 # java
 
