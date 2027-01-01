@@ -316,3 +316,38 @@ connection id as the groundwork for self-play.
 ## License
 
 CC0-1.0.
+
+## Spear and mace duels
+
+A second policy fights with a full kit: netherite spear, sword, axe, density and breach maces,
+wind charges, ender pearls, golden apples, a totem and a shield, in netherite armor with
+Strength II and Speed II. Nothing about how to use any of it is scripted.
+
+```bash
+./venv/bin/python3 examples/train_arsenal.py                 # self-play in a simulator
+./venv/bin/python3 examples/train_arsenal.py --evaluate
+./venv/bin/python3 examples/arsenal_play.py --opponent YourName --setup
+```
+
+`--setup` clears both inventories. Fight on open, flat ground: the policy does not see blocks.
+
+### Kit, potions and the sparring partner
+
+Hotbar: spear, sword, axe, density mace, breach mace, wind charges, ender pearls, golden
+apples, shield. A totem of undying is in the offhand. Eight vanilla Strength II and eight vanilla
+Speed II splash potions stay in the inventory: the bot swaps one into the held slot, throws it
+and swaps the slot back. The bot learns when to do each of these.
+
+`sparring/tank.sc` drives a [Carpet](https://github.com/gnembon/fabric-carpet) fake player
+that shields, hits back and eats golden apples. Put the Carpet jar in `run/mods`, copy the
+script into `run/saves/<world>/scripts/`, then in game `/tank spawn`, and run:
+
+    ./venv/bin/python3 examples/arsenal_play.py --opponent Tank --setup
+
+`/tank remove` takes it away.
+
+Training scripts, in the order they were run: `./train_drills.sh`, `./train_dynamic.sh`,
+`./train_pro.sh`. `examples/exam.py MODEL.zip` prints a success rate for each technique in the
+simulator.
+
+Creating `run/record.flag` saves one frame per tick to `run/recording/` until it is removed.

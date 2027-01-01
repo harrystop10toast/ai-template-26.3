@@ -46,6 +46,8 @@ public final class EnvController {
     private volatile boolean running;
     /** Whether protocol/watchdog episode resets may modify the arena and spawn a target. */
     private boolean arenaResetEnabled = true;
+    /** Named opponent lock from {@code setTarget}; kept across kit-fight resets. */
+    private String lockedTarget;
     private long tickCounter;
     private Observation lastObservation;
     /** Player preference restored after a real-time RL session ends. */
@@ -228,7 +230,8 @@ public final class EnvController {
      */
     public void setTarget(String player) {
         boolean auto = player == null || "auto".equalsIgnoreCase(player);
-        collector.setTarget(auto ? null : player);
+        lockedTarget = auto ? null : player;
+        collector.setTarget(lockedTarget);
     }
 
     /** Same as {@code /pvprl target auto}: clear sticky lock and re-pick nearest (prefers mannequins). */
@@ -297,6 +300,68 @@ public final class EnvController {
                 player.connection.sendCommand("item replace entity " + name + " " + slot[0]
                         + " with minecraft:" + slot[1]);
             }
+        }
+    }
+
+    /**
+     * Gives this player and {@code opponent} the same spear and mace kit: netherite armor,
+     * one weapon of each kind in a fixed hotbar order, a shield, pearls, wind charges,
+     * golden apples and a totem, with Strength II and Speed II already applied. Clears both
+     * inventories and turns natural regeneration off.
+     */
+    private void setUpArsenal(String opponent) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        // Without an opponent only this player is equipped (used for testing).
+        if (player == null || player.connection == null
+                || (opponent != null && !opponent.matches("[A-Za-z0-9_]{1,16}"))) {
+            return;
+        }
+        // A kit fight runs itself: the sword arena must not re-equip and spawn a villager
+        // after a kill.
+        arenaResetEnabled = false;
+        executor.resetPotionSlot();
+        player.connection.sendCommand("time set noon");
+        player.connection.sendCommand("gamerule natural_health_regeneration false");
+        String armor = "[enchantments={protection:4,unbreaking:3,mending:1}]";
+        String own = player.getScoreboardName();
+        for (String name : opponent == null ? new String[] {own} : new String[] {own, opponent}) {
+            player.connection.sendCommand("gamemode survival " + name);
+            player.connection.sendCommand("effect clear " + name);
+            player.connection.sendCommand("clear " + name);
+            String[][] worn = {
+                    {"armor.head", "netherite_helmet" + armor},
+                    {"armor.chest", "netherite_chestplate" + armor},
+                    {"armor.legs", "netherite_leggings" + armor},
+                    {"armor.feet", "netherite_boots[enchantments={protection:4,feather_falling:4,unbreaking:3,mending:1}]"},
+                    {"weapon.offhand", "totem_of_undying"},
+                    {"hotbar.0", "netherite_spear[enchantments={sharpness:5,lunge:3,fire_aspect:2,unbreaking:3,mending:1}]"},
+                    {"hotbar.1", "netherite_sword[enchantments={sharpness:5,fire_aspect:2,unbreaking:3,mending:1}]"},
+                    {"hotbar.2", "netherite_axe[enchantments={sharpness:5,unbreaking:3,mending:1}]"},
+                    {"hotbar.3", "mace[enchantments={density:5,wind_burst:3,unbreaking:3,mending:1}]"},
+                    {"hotbar.4", "mace[enchantments={breach:4,unbreaking:3,mending:1}]"},
+                    {"hotbar.5", "wind_charge 64"},
+                    {"hotbar.6", "ender_pearl 16"},
+                    {"hotbar.7", "golden_apple 16"},
+                    {"hotbar.8", "shield[enchantments={unbreaking:3,mending:1}]"}};
+            for (String[] slot : worn) {
+                player.connection.sendCommand("item replace entity " + name + " " + slot[0]
+                        + " with minecraft:" + slot[1]);
+            }
+            // Vanilla bottles do not stack: eight of each, one to a slot.
+            for (int i = 0; i < 16; i++) {
+                player.connection.sendCommand("item replace entity " + name + " inventory." + i
+                        + " with minecraft:splash_potion[potion_contents={potion:\"minecraft:"
+                        + (i < 8 ? "strong_strength" : "strong_swiftness") + "\"}]");
+            }
+            player.connection.sendCommand("effect give " + name + " minecraft:instant_health 1 10 true");
+            player.connection.sendCommand("effect give " + name + " minecraft:saturation 1 10 true");
+        }
+        // After a death one player often respawns at world spawn, 70-130 blocks away.
+        // The policy never trained past 60 blocks, and that gap starts the look-away loop.
+        if (opponent != null) {
+            player.connection.sendCommand(String.format(
+                    "tp %s %.3f %.3f %.3f",
+                    opponent, player.getX() + 4.0, player.getY(), player.getZ()));
         }
     }
 
@@ -482,7 +547,13 @@ public final class EnvController {
     private void requestReset(boolean manageArena) {
         Minecraft mc = Minecraft.getInstance();
         executor.releaseAll(mc);
-        retargetAuto(); // /pvprl target auto on every episode refresh
+        // Kit fights keep the named opponent. Curriculum resets still go back to auto.
+        if (lockedTarget != null && !manageArena) {
+            collector.reset();
+            collector.setTarget(lockedTarget);
+        } else {
+            retargetAuto(); // /pvprl target auto on every episode refresh
+        }
         reward.resetEpisode();
 
         if (!manageArena) {
@@ -586,8 +657,15 @@ public final class EnvController {
         if (!running || server == null || mc.player == null || mc.level == null || resetStage != 0) {
             return;
         }
-        for (PendingAction pending : server.drainInbound()) {
+        // One action per tick: a slow (unfocused) window runs several ticks back to back, and
+        // applying two replies at once would lose the first one's clicks. A long backlog is
+        // still worked off at once.
+        PendingAction pending;
+        while ((pending = server.pollInbound()) != null) {
             handle(pending);
+            if (pending.message().type() == Protocol.InboundType.ACTION && server.inboundSize() <= 1) {
+                break;
+            }
         }
         executor.startTick(mc);
     }
@@ -794,7 +872,8 @@ public final class EnvController {
             // Survival mode also bypasses the watchdog — the passive mannequin is only a
             // flee reference, and eat-success/death handle episode termination.
             // Aim-gated mode also bypasses: the passive mannequin is a look-only reference.
-            if (!movementTraining && !survivalTraining && !aimGatedTraining) {
+            // Kit PvP is not a mannequin curriculum: a 30s lull must not steal the named target.
+            if (!movementTraining && !survivalTraining && !aimGatedTraining && arenaResetEnabled) {
                 boolean mobAttacking = false;
                 if (rs.damageTaken() > 0.0f || rs.damageDealt() > 0.0f || player.hurtTime > 0) {
                     mobAttacking = true;
@@ -889,7 +968,7 @@ public final class EnvController {
                 }
                 executor.request(a, msg.ticks());
                 executor.turn(msg.yawDelta(), msg.pitchDelta());
-                executor.keys(msg.keys());
+                executor.keys(msg.keys(), msg.slot());
                 if (msg.id() >= 0) {
                     conn.send(Protocol.ack(msg.id()));
                 }
@@ -919,6 +998,7 @@ public final class EnvController {
                 }
             }
             case DUEL_SETUP -> setUpDuel(msg.player());
+            case KIT_SETUP -> setUpArsenal(msg.player());
             case RESET -> {
                 requestReset();
                 if (msg.id() >= 0) {

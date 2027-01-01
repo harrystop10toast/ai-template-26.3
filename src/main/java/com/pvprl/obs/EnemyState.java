@@ -37,11 +37,12 @@ public record EnemyState(
         boolean lineOfSight,
         float yaw,
         boolean onGround,
-        boolean swinging
+        boolean swinging,
+        KitState kit
 ) {
     /** @return a neutral "no target" state. */
     public static EnemyState absent() {
         Vec3Dto zero = new Vec3Dto(0, 0, 0);
-        return new EnemyState(false, "", "", zero, zero, 0, 0, 0, 0, 0, "", false, false, 0, true, false);
+        return new EnemyState(false, "", "", zero, zero, 0, 0, 0, 0, 0, "", false, false, 0, true, false, null);
     }
 }

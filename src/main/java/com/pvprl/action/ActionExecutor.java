@@ -1,6 +1,15 @@
 package com.pvprl.action;
 
+import net.minecraft.world.inventory.ContainerInput;
 import com.pvprl.config.Config;
+import com.pvprl.net.Protocol;
+import com.pvprl.obs.KitState;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundPunchPacket;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.player.LocalPlayer;
@@ -72,18 +81,29 @@ public final class ActionExecutor {
     public static final float PVP_MAX_PITCH_DEGREES = 40.0f;
 
     /** Largest continuous view turn accepted per tick, in degrees on either axis. */
-    private static final float MAX_TURN_DEGREES = 30.0f;
+    private static final float MAX_TURN_DEGREES = 90.0f;
     private float pendingYaw;
     private float pendingPitch;
 
     /** Raw key mode: bit 0 forward, 1 back, 2 left, 3 right, 4 jump, 5 sprint, 6 attack. */
     private int keyMask = -1;
     private boolean keyAttackPending;
+    private int keySlot = Protocol.NO_SLOT;
     private int missTicks;
 
     /** Drives the keys exactly as given, or returns to named actions when negative. */
     public void keys(int mask) {
+        keys(mask, Protocol.NO_SLOT);
+    }
+
+    /**
+     * As {@link #keys(int)}. With a slot (0-8, or -1 to keep) the full-kit controls apply:
+     * bit 7 holds the use button, bit 8 swaps hands, and clicks go through the game's own
+     * handlers so spears, shields and items behave as for a human.
+     */
+    public void keys(int mask, int slot) {
         keyMask = mask;
+        keySlot = slot;
         keyAttackPending = mask >= 0 && (mask & 64) != 0;
     }
 
@@ -375,6 +395,11 @@ public final class ActionExecutor {
         opt.keyRight.setDown((keyMask & 8) != 0);
         opt.keyJump.setDown((keyMask & 16) != 0);
         opt.keySprint.setDown((keyMask & 32) != 0);
+        if (keySlot != Protocol.NO_SLOT) {
+            tickKit(mc, player, opt);
+            holdTicksRemaining--;
+            return;
+        }
         player.setYRot(player.getYRot() + pendingYaw);
         player.setXRot(Math.max(-90.0f, Math.min(90.0f, player.getXRot() + pendingPitch)));
         pendingYaw = 0.0f;
@@ -384,7 +409,7 @@ public final class ActionExecutor {
             Entity target = player.raycastHitResult(1.0f, player) instanceof EntityHitResult hit
                     ? hit.getEntity() : null;
             lastAttackStrength = player.getAttackStrengthScale(0.0f);
-            player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+            punch(player);
             if (target != null && isAttackable(target, player) && mc.gameMode != null) {
                 mc.gameMode.attack(player, target);
             } else {
@@ -395,6 +420,137 @@ public final class ActionExecutor {
         }
         keyAttackPending = false;
         holdTicksRemaining--;
+    }
+
+    private int potionSlot = -1;
+    private int potionFrom;
+    private int busyTicks;
+
+    /** Hotbar, hands, view and mouse buttons for the full kit, in the game's own order. */
+    private void tickKit(Minecraft mc, LocalPlayer player, Options opt) {
+        player.setYRot(player.getYRot() + pendingYaw);
+        player.setXRot(Math.max(-90.0f, Math.min(90.0f, player.getXRot() + pendingPitch)));
+        pendingYaw = 0.0f;
+        pendingPitch = 0.0f;
+        // Pick the target after turning but before the hotbar changes, as the game does:
+        // switching from the spear and clicking at once keeps the spear's reach.
+        mc.hitResult = player.raycastHitResult(1.0f, player);
+        if (keySlot >= 0 && keySlot < 9) {
+            // Changing items lets go of the one in use (a spear charge), so a click can follow.
+            if (keySlot != player.getInventory().getSelectedSlot() && player.isUsingItem()
+                    && player.getUsedItemHand() == InteractionHand.MAIN_HAND && mc.gameMode != null) {
+                mc.gameMode.releaseUsingItem(player);
+            }
+            player.getInventory().setSelectedSlot(keySlot);
+        }
+        keySlot = -1;
+        if ((keyMask & 256) != 0 && player.connection != null) {
+            player.connection.send(new ServerboundPlayerActionPacket(
+                    ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND,
+                    BlockPos.ZERO, Direction.DOWN));
+        }
+        keyMask &= ~256;
+        // Bits 9 and 10: borrow a strength or speed bottle into the held slot, or put it back.
+        if ((keyMask & (512 | 1024)) != 0 && busyTicks == 0) {
+            swapPotion(mc, player, (keyMask & 512) != 0 ? "#strength" : "#speed");
+        }
+        keyMask &= ~(512 | 1024);
+        boolean busy = busyTicks > 0;
+        if (busy) {
+            busyTicks--;
+            keyAttackPending = false;      // no clicking in the middle of an inventory swap
+        }
+        boolean use = (keyMask & 128) != 0 && !busy;
+        opt.keyUse.setDown(use);
+        if (!use && player.isUsingItem() && mc.gameMode != null) {
+            mc.gameMode.releaseUsingItem(player);
+        }
+        if (keyAttackPending && !player.isUsingItem()) {
+            lastAttackStrength = player.getAttackStrengthScale(0.0f);
+            click(mc, player);
+        }
+        keyAttackPending = false;
+        if (use && !player.isUsingItem() && rightClickDelay(mc) == 0) {
+            invoke(mc, "startUseItem");
+        }
+    }
+
+    private int clicks, onTarget, menuClicks;
+
+    /**
+     * One left click through the game's own handling. While any menu is open the game holds
+     * {@code missTime} at 10000, which silently drops every click (wind charges and potions still
+     * work), so that hold is lifted: the bot does not use the menu.
+     */
+    private void click(Minecraft mc, LocalPlayer player) {
+        try {
+            Field f = Minecraft.class.getDeclaredField("missTime");
+            f.setAccessible(true);
+            if (f.getInt(mc) > 10) {
+                f.setInt(mc, 0);
+                menuClicks++;
+            }
+        } catch (ReflectiveOperationException e) {
+            LOGGER.warn("could not read missTime", e);
+        }
+        if (mc.hitResult instanceof EntityHitResult) {
+            onTarget++;
+        }
+        invoke(mc, "startAttack");
+        if (++clicks == 40) {
+            LOGGER.info("[pvp-rl] last 40 clicks: {} on a player or mob, {} with a menu open", onTarget, menuClicks);
+            clicks = onTarget = menuClicks = 0;
+        }
+    }
+
+    /** Forgets which hotbar slot holds the potion (a fresh kit has it in the inventory). */
+    public void resetPotionSlot() {
+        potionSlot = -1;
+        busyTicks = 0;
+    }
+
+    /** Potions are kept in the first inventory slot; this is what a number key does there. */
+    private void swapPotion(Minecraft mc, LocalPlayer player, String kind) {
+        int slot = potionSlot;
+        if (slot < 0) {
+            potionFrom = -1;
+            for (int i = 9; i < 36 && potionFrom < 0; i++) {
+                if (KitState.name(player.getInventory().getItem(i)).endsWith(kind)) {
+                    potionFrom = i;
+                }
+            }
+            if (potionFrom < 0) {
+                return;                    // none left
+            }
+            slot = player.getInventory().getSelectedSlot();
+            potionSlot = slot;
+        } else {
+            potionSlot = -1;
+        }
+        // Puts the borrowed slot's old item back where the bottle came from.
+        mc.gameMode.handleContainerInput(player.inventoryMenu.containerId, potionFrom, slot,
+                ContainerInput.SWAP, player);
+        busyTicks = 4;
+    }
+
+    private static void invoke(Minecraft mc, String name) {
+        try {
+            Method method = Minecraft.class.getDeclaredMethod(name);
+            method.setAccessible(true);
+            method.invoke(mc);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Minecraft." + name + " is not callable", e);
+        }
+    }
+
+    private static int rightClickDelay(Minecraft mc) {
+        try {
+            Field field = Minecraft.class.getDeclaredField("rightClickDelay");
+            field.setAccessible(true);
+            return field.getInt(mc);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Minecraft.rightClickDelay is not readable", e);
+        }
     }
 
     /**
@@ -462,7 +618,7 @@ public final class ActionExecutor {
         }
         float charge = player.getAttackStrengthScale(0.0f);
         lastAttackStrength = charge;
-        player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+        punch(player);
 
         Entity target = mc.crosshairPickEntity;
         if (target != null && isAttackable(target, player)) {
@@ -553,4 +709,15 @@ public final class ActionExecutor {
     public static boolean isCrosshairOnTarget(Minecraft mc) {
         return mc.player != null && isAttackable(mc.crosshairPickEntity, mc.player);
     }
+    /**
+     * Swings the arm where everyone can see it. The attack packet alone shows nothing to other
+     * players: vanilla reports the swing to the server separately.
+     */
+    private static void punch(LocalPlayer player) {
+        player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
+        if (player.connection != null) {
+            player.connection.send(ServerboundPunchPacket.INSTANCE);
+        }
+    }
+
 }

@@ -73,7 +73,7 @@ public final class ObservationCollector {
     /** Collects an observation for a server-owned ground bot such as the opponent husk. */
     public Observation collect(LivingEntity player, ClientLevel level, Config cfg,
                                long tick, RewardSnapshot reward) {
-        SelfState self = collectSelf(player);
+        SelfState self = collectSelf(player, level);
         LivingEntity target = pickTarget(player, level, cfg);
         EnemyState enemy = target == null ? EnemyState.absent() : collectEnemy(player, target, level);
         List<EntityBrief> nearby = collectNearby(player, level, cfg, target);
@@ -82,7 +82,7 @@ public final class ObservationCollector {
 
     // --- self -------------------------------------------------------------
 
-    private SelfState collectSelf(LivingEntity p) {
+    private SelfState collectSelf(LivingEntity p, ClientLevel level) {
         List<EffectDto> effects = new ArrayList<>();
         for (MobEffectInstance e : p.getActiveEffects()) {
             effects.add(new EffectDto(effectId(e), e.getAmplifier(), e.getDuration()));
@@ -106,7 +106,8 @@ public final class ObservationCollector {
                 p.isSprinting(),
                 p.isShiftKeyDown(),
                 p instanceof LocalPlayer local ? local.getAttackStrengthScale(0.0f) : 1.0f,
-                effects
+                effects,
+                KitState.of(p, p, level.entitiesForRendering())
         );
     }
 
@@ -126,7 +127,8 @@ public final class ObservationCollector {
         double horiz = Math.sqrt(dx * dx + dz * dz);
         double dy = target.getEyePosition().y - self.getEyePosition().y;
         float desiredPitch = (float) -Math.toDegrees(Math.atan2(dy, horiz));
-        float pitchDiff = wrapDegrees(desiredPitch - self.getXRot());
+        // Pitch stays in [-90, 90], so a raw difference is the real remaining turn.
+        float pitchDiff = desiredPitch - self.getXRot();
 
         float enemyHealth = Math.max(0.0f, target.getHealth());
 
@@ -146,7 +148,8 @@ public final class ObservationCollector {
                 hasLineOfSight(self, target, level),
                 wrapDegrees(target.getYRot()),
                 target.onGround(),
-                target.isSwinging()
+                target.isSwinging(),
+                KitState.of(target, self, level.entitiesForRendering())
         );
     }
 

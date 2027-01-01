@@ -79,6 +79,16 @@ public final class RlServer extends WebSocketServer {
      *
      * @return queued commands in arrival order (possibly empty)
      */
+    /** The oldest queued command, or {@code null}. */
+    public PendingAction pollInbound() {
+        return inbound.poll();
+    }
+
+    /** Number of commands waiting. */
+    public int inboundSize() {
+        return inbound.size();
+    }
+
     public java.util.List<PendingAction> drainInbound() {
         java.util.List<PendingAction> out = new java.util.ArrayList<>();
         PendingAction a;

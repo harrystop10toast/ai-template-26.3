@@ -42,5 +42,6 @@ public record SelfState(
         boolean sprinting,
         boolean sneaking,
         float attackStrength,
-        List<EffectDto> effects
+        List<EffectDto> effects,
+        KitState kit
 ) {}

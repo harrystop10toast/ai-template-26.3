@@ -1,0 +1,38 @@
+== recover_s1  Fri Jan  1 10:39:26 EST 2027
+3487M | vs past self 37%-54% | vs sword 100% vs spear 100% vs tank 0% vs dynamic 99% | melee_hits 8.48 spear_jabs 0.33 charge_hits 0.00 smashes 3.05 stun_slams 0.70 breach_swaps 5.68 reach_swaps 2.81 lunge_swaps 0.39 lunges 10.14 wind_launches 9.74 pearl_throws 6.66 shield_blocks 2.29 apples_eaten 2.01 buffs 2.41 big_smashes 0.44 damage 28.18 pearl_catches 0.00 crits 2.65 crit_breach_swaps 2.33 sprint_hits 0.61 charged_hits 4.32 | drills: melee_hits 4.99 spear_jabs 0.02 charge_hits 0.11 smashes 0.27 stun_slams 0.03 breach_swaps 4.70 reach_swaps 0.23 lunge_swaps 0.02 lunges 0.22 wind_launches 0.19 pearl_throws 0.00 shield_blocks 0.03 apples_eaten 0.02 buffs 0.05 big_smashes 0.17 damage 26.57 pearl_catches 0.00 crits 3.63 crit_breach_swaps 3.52 sprint_hits 0.54 charged_hits 4.74
+== recover_s2  Fri Jan  1 10:43:43 EST 2027
+3495M | vs past self 40%-50% | vs sword 100% vs spear 100% vs tank 0% vs dynamic 100% | melee_hits 8.93 spear_jabs 0.32 charge_hits 0.01 smashes 3.08 stun_slams 0.65 breach_swaps 6.12 reach_swaps 2.61 lunge_swaps 0.39 lunges 9.50 wind_launches 8.86 pearl_throws 5.90 shield_blocks 2.25 apples_eaten 1.97 buffs 2.30 big_smashes 0.38 damage 29.14 pearl_catches 0.00 crits 3.14 crit_breach_swaps 2.78 sprint_hits 0.69 charged_hits 4.92 | drills: melee_hits 5.07 spear_jabs 0.02 charge_hits 0.09 smashes 0.21 stun_slams 0.03 breach_swaps 4.81 reach_swaps 0.19 lunge_swaps 0.02 lunges 0.23 wind_launches 0.16 pearl_throws 0.00 shield_blocks 0.05 apples_eaten 0.03 buffs 0.05 big_smashes 0.13 damage 26.67 pearl_catches 0.00 crits 3.72 crit_breach_swaps 3.62 sprint_hits 0.54 charged_hits 4.84
+== comparing  Fri Jan  1 10:47:01 EST 2027
+pvprl_arsenal_recover_s2.zip
+  recover det  {'recover': 0.942, 'recover_tick': 27.058, 'reverse': 0.049, 'jitter': 0.02, 'lost': 0.635}
+  recover t0.3 {'recover': 0.988, 'recover_tick': 24.323, 'reverse': 0.071, 'jitter': 0.024, 'lost': 0.586}
+  vs sword/spear/tank {'sword': 1.0, 'spear': 1.0, 'tank': 1.0}
+pvprl_arsenal_before_recover.zip
+  recover det  {'recover': 1.0, 'recover_tick': 17.705, 'reverse': 0.19, 'jitter': 0.043, 'lost': 0.462}
+  recover t0.3 {'recover': 1.0, 'recover_tick': 16.142, 'reverse': 0.17, 'jitter': 0.045, 'lost': 0.443}
+  vs sword/spear/tank {'sword': 1.0, 'spear': 1.0, 'tank': 1.0}
+h2h pvprl_arsenal_recover_s2.zip vs pvprl_arsenal_before_recover.zip: 41.5% won, 42.0% lost
+=== Sword exam: pvprl_arsenal_recover_s2.zip ===
+hits             7.700
+crits            3.257
+crit_breach      3.067
+sprint_hits      0.887
+charged_share    0.672
+crit_share       0.423
+breach           6.072
+damage           25.894
+crit exam stoch  100%
+crit exam det    100%
+vs pvprl_arsenal_before_recover.zip: 36% won, 44% lost
+=== Strict Unassisted Exam: pvprl_arsenal_recover_s2.zip ===
+skill                                  stoch     det
+pearl catch (from neutral)               0%      0%
+pearl catch -> high density smash        0%      0%
+grapple teleport (mid 8-16b)             0%      0%
+grapple + hit (high 16-30b)              0%      0%
+eat golden apple (from neutral)         55%     62%
+shield block dive (no wind/pearl)       81%     83%
+drink both strength + speed            100%     97%
+sword-breach jump crit                 100%    100%
+charged sword hit                      100%    100%
+== finished  Fri Jan  1 10:47:44 EST 2027

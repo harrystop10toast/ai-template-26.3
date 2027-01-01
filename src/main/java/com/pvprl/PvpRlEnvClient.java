@@ -16,6 +16,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 public class PvpRlEnvClient implements ClientModInitializer {
 
     private final EnvController controller = new EnvController();
+    private final Recorder recorder = new Recorder();
 
     @Override
     public void onInitializeClient() {
@@ -29,6 +30,7 @@ public class PvpRlEnvClient implements ClientModInitializer {
                 controller.start();
             }
             controller.tick();
+            recorder.tick(client);
         });
 
         PvpRlCommands commands = new PvpRlCommands(controller);
