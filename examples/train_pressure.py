@@ -44,8 +44,8 @@ SHARES = {k: v * (cap / total) for k, v in BASE_PRESSURE_DRILLS.items()}
 T.DRILL_SHARES = SHARES
 
 prev_prop, prev_set_up = SW.prop, SW.set_up_drills
-PITCH = float(os.environ.get("PITCH", "0.008"))
-SWING_OFF = float(os.environ.get("SWING_OFF", "0.030"))
+PITCH = float(os.environ.get("PITCH", "0.0"))
+SWING_OFF = float(os.environ.get("SWING_OFF", "0.0"))
 
 
 def _eat_prop(sim, rows):
@@ -261,11 +261,12 @@ class SelfPlay(SW.SelfPlay):
                 + 1.2 * block_ok.float()
                 + 0.8 * axe_ok.float()
             )
-            # Light melee look tax in every stage. Large pearl / wind turns stay free.
-            self.healed = (self.healed
-                           - PITCH * pitch_off.float()
-                           - PITCH * slam.float()
-                           - SWING_OFF * swing_off.float())
+            # Optional melee look tax. Default is off: a dummy-style hold-aim tax lost fights.
+            if PITCH or SWING_OFF:
+                self.healed = (self.healed
+                               - PITCH * pitch_off.float()
+                               - PITCH * slam.float()
+                               - SWING_OFF * swing_off.float())
             return result
 
         sim.step = watched
