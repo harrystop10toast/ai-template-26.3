@@ -38,6 +38,8 @@ pvprl_*.vecnormalize.pkl
 
 run/
 run2/
+run-server/
+run-fight/
 
 # java
 

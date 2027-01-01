@@ -361,6 +361,13 @@ passes `--setup`.
 
 ### Two bots fighting each other
 
+From the project directory, this one command starts the local server, both clients, and
+both play processes:
+
+```bash
+./fight_bots.sh
+```
+
 Each Minecraft client drives its own local player. `arsenal_play.py` talks to one client.
 Two trained bots in the same world need two Fabric clients of this mod, two usernames, two
 WebSocket ports, and two play processes. A second vanilla Minecraft is not enough.
