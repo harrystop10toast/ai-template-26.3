@@ -187,8 +187,12 @@ def set_up_drills(sim: ArsenalSim, kinds: torch.Tensor, arenas: torch.Tensor):
 @torch.no_grad()
 def act(policy, obs: torch.Tensor, deterministic: bool = False, temperature: float = 1.0) -> torch.Tensor:
     in_dim = policy.observation_space.shape[0]
-    if obs.shape[1] != in_dim:
+    if obs.shape[1] > in_dim:
+        # Older policies ignore features appended after the dim they trained on.
         obs = obs[:, :in_dim]
+    elif obs.shape[1] < in_dim:
+        raise RuntimeError(
+            f"observation has {obs.shape[1]} features, policy expects {in_dim}")
     latent = policy.mlp_extractor.forward_actor(obs)
     logits = policy.action_net(latent)
     columns = []
