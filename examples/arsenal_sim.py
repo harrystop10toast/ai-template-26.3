@@ -376,6 +376,7 @@ class ArsenalSim:
         final = torch.minimum(final, before)
         self._apply(rows, final)
         self.since_hurt[rows] = torch.where(final > 0, 0.0, self.since_hurt[rows])
+        self._interrupt_eat(rows, final > 0)
         return final, fresh
 
     def _direct(self, rows, amount):
@@ -383,6 +384,15 @@ class ArsenalSim:
         if len(rows):
             amount = torch.minimum(amount, self.health[rows] + self.absorption[rows])
             self._apply(rows, amount)
+            self._interrupt_eat(rows, amount > 0)
+
+    def _interrupt_eat(self, rows, hurt):
+        """Vanilla cancels a golden apple as soon as the eater takes damage."""
+        if not len(rows) or not hurt.any():
+            return
+        eating = rows[hurt & (self.use_kind[rows] == USE_APPLE)]
+        if len(eating):
+            self.use_kind[eating], self.use_ticks[eating] = USE_NONE, 0.0
 
     def _record(self, attackers, dealt, total):
         total[attackers] += dealt
