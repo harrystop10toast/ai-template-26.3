@@ -329,7 +329,121 @@ Strength II and Speed II. Nothing about how to use any of it is scripted.
 ./venv/bin/python3 examples/arsenal_play.py --opponent YourName --setup
 ```
 
-`--setup` clears both inventories. Fight on open, flat ground: the policy does not see blocks.
+`--setup` waits until the named opponent is in the world, then gives both players the same
+spear and mace kit. Fight on open, flat ground: the policy does not see blocks.
+
+### What `--setup` changes
+
+`--setup` leaves the fight itself to the policy. It prepares the round.
+
+On that client it:
+
+- puts both players in survival
+- clears effects and both inventories
+- gives both the spear and mace kit: Protection IV netherite armor with Feather Falling IV
+  boots, a totem, and hotbar spear, sword, axe, density mace, breach mace, 64 wind charges,
+  16 ender pearls, 16 golden apples, and a shield
+- puts eight Strength II splash potions in inventory slots 0–7 and eight Speed II splash
+  potions in slots 8–15
+- applies Instant Health and Saturation
+- sets time to noon and turns natural health regeneration off
+- teleports the named opponent 4 blocks east of this player, at this player's current height
+- turns off automatic arena resets, so a kill does not spawn a villager or re-equip a sword
+
+`--opponent` is always locked as the target. After a death, and only with `--setup`, play
+waits until both players are back, then runs the same kit setup again.
+
+Without `--setup`, play still locks the named opponent and fights with the kit, position,
+and game rules already in the world.
+
+The client that runs `--setup` needs command permission. In a two-bot fight, only the host
+passes `--setup`.
+
+### Two bots fighting each other
+
+Each Minecraft client drives its own local player. `arsenal_play.py` talks to one client.
+Two trained bots in the same world need two Fabric clients of this mod, two usernames, two
+WebSocket ports, and two play processes. A second vanilla Minecraft is not enough.
+
+The host uses `run/` and port `8765`. The second client uses its own game folder, its own
+username, and `"port": 8766` in that folder's `config/pvp-rl-env.json`.
+
+Start the host once with `./gradlew runClient` first, so Loom writes the client launch
+files. Then start the second client from those same files, with a different username and
+game folder. A second `./gradlew runClient` shares `run/` and port `8765`, so both windows
+would drive the same player.
+
+To watch the current champion fight itself:
+
+1. Put both players in one world, with command permission for the host.
+2. Start `BotHost` on port `8765` and `BotGuest` on port `8766`.
+3. Start both mods. `PVPRL_AUTOSTART=1` does this when the client joins a world. Otherwise
+   run `/pvprl start noarena` in each window after joining.
+4. Start the two play processes. Only the host passes `--setup`:
+
+```bash
+./venv/bin/python3 examples/arsenal_play.py --opponent BotGuest --setup \
+  --model pvprl_arsenal_best_ppo.zip
+./venv/bin/python3 examples/arsenal_play.py --opponent BotHost \
+  --url ws://127.0.0.1:8766 --model pvprl_arsenal_best_ppo.zip
+```
+
+Prepare the second client folder once:
+
+```bash
+mkdir -p run2/config
+cp run/config/pvp-rl-env.json run2/config/pvp-rl-env.json
+```
+
+Edit `run2/config/pvp-rl-env.json` and set `"port": 8766`.
+
+LAN:
+
+1. Host: `PVPRL_AUTOSTART=1 ./gradlew runClient --args='--username BotHost'`, open the
+   world, then Esc → Open to LAN with cheats.
+2. Second client: start the guest command in the local server steps, without
+   `--quickPlayMultiplayer`, then join that LAN world from the menu as `BotGuest`.
+3. Run the two play commands above.
+
+Local server, which both clients can join without opening LAN:
+
+1. Run a Minecraft 26.3 server on `127.0.0.1:25565` with cheats, and op `BotHost` and
+   `BotGuest`.
+2. Host:
+
+```bash
+PVPRL_AUTOSTART=1 ./gradlew runClient \
+  --args='--username BotHost --quickPlayMultiplayer 127.0.0.1:25565'
+```
+
+3. Second client, after the host launch files exist:
+
+```bash
+PVPRL_AUTOSTART=1 java \
+  -Dfabric.dli.config="$PWD/.gradle/loom-cache/launch.cfg" \
+  -Dfabric.dli.env=client \
+  -Dfabric.dli.main=net.fabricmc.loader.impl.launch.knot.KnotClient \
+  @"$PWD/build/loom-cache/argFiles/runClient" \
+  -XX:StackShadowPages=32 -XstartOnFirstThread \
+  --sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED \
+  -Dfile.encoding=UTF-8 net.fabricmc.devlaunchinjector.Main \
+  --username BotGuest \
+  --gameDir "$PWD/run2" \
+  --quickPlayMultiplayer 127.0.0.1:25565
+```
+
+The second-client command is the same Fabric client `./gradlew runClient` starts. It needs
+Java 25, the same Java this project uses.
+
+4. Run the two play commands above.
+
+The world should be open and flat. The policy does not see blocks.
+
+Simulator fights between two zips, with no Minecraft window:
+
+```bash
+./venv/bin/python3 examples/h2h_pressure.py pvprl_arsenal_best_ppo.zip pvprl_arsenal_ppo.zip
+```
 
 ### Kit, potions and the sparring partner
 
