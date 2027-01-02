@@ -44,7 +44,7 @@ run() { # name steps bonus entropy lr stage drill_scale crutch
       2>&1 | tee -a "$LOG" || { echo "stage $name failed" | tee -a "$LOG"; exit 1; }
   cp "$M" "pvprl_arsenal_learned_${name}.zip"
   h2h_quick "pvprl_arsenal_learned_${name}.zip"
-  ./venv/bin/python3 - "$B" "pvprl_arsenal_learned_${name}.zip" <<'PY' || {
+  if ! ./venv/bin/python3 - "$B" "pvprl_arsenal_learned_${name}.zip" <<'PY'
 import re, subprocess, sys
 champ, cand = sys.argv[1:3]
 out = subprocess.check_output(
@@ -58,13 +58,18 @@ print(f"H2H gate argmax: {won:.1f}% won {lost:.1f}% lost", flush=True)
 if lost > won + 18.0:
     sys.exit(2)
 PY
+  then
     echo "H2H collapsed on $name; restoring grown champion copy" | tee -a "$LOG"
     cp "$GROWN" "$M"
     exit 1
-  }
+  fi
 }
 
-measure baseline "$GROWN"
+if [ "$SKIP_BASELINE" != 1 ]; then
+  measure baseline "$GROWN"
+else
+  echo "== skipped baseline measure" | tee -a "$LOG"
+fi
 
 # ~3.5B additional steps in six stages (checkpoint + H2H after each).
 run s1  350000000 0.85 0.0090 0.00022 1 1.00 0.40
