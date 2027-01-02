@@ -298,9 +298,10 @@ def main():
             ws.send(json.dumps({"type": "kitSetup", "player": args.opponent}))
             lock_target()
         print(f"fighting {args.opponent}; Ctrl+C to stop")
-        over = 0          # with --setup: ticks both have been back since someone died
+        over = 0          # with --setup: ticks since a death, or since they lost sight
         died = False
         missing = 0
+        fought = False
         try:
             while True:
                 message = json.loads(ws.recv(timeout=None))
@@ -323,16 +324,20 @@ def main():
                     me, enemy = message["data"]["self"], message["data"]["enemy"]
                     if me["health"] <= 0 or (enemy["present"] and enemy["health"] <= 0):
                         died, over = True, 0
-                    elif died:
-                        # The dead player often respawns far away, outside the view.
-                        # kitSetup teleports them back, so do not wait to see them.
+                    elif died or (fought and not enemy["present"]
+                                  and me["health"] > 0):
+                        # A death respawns far away, and a missed pearl can land past
+                        # the view. Either way the round is over: kit both and restart.
                         over += 1
                         if over >= 40:
                             ws.send(json.dumps({"type": "kitSetup", "player": args.opponent}))
                             lock_target()
                             fighter.reset()
                             died, over = False, 0
+                            fought = False
                             continue
+                    if enemy["present"] and enemy["health"] > 0 and me["health"] > 0:
+                        fought = True
                 if message.get("type") == "observation":
                     enemy = message["data"]["enemy"]
                     if not enemy["present"]:
