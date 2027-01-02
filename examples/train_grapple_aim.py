@@ -2,9 +2,10 @@
 """
 Fits the grapple aim network from fights. Training only: live play never runs this file.
 
-Two copies of a policy fight. For each tick, the label is the throw that would have met the
-opponent where they actually were a few ticks later, and it is kept only if flying that throw
-along their real path touches their box. The network sees only the delayed view a player has.
+    Two copies of a policy fight. For each tick, the label is the throw that would have met the
+opponent if the pearl left on the following tick, which is when the live client applies the
+reply. The label is kept only if flying that throw along their real path touches their box.
+The network sees only the delayed view a player has.
 
     ./venv/bin/python3 examples/train_grapple_aim.py CHAMPION.zip OUT.pt
 """
@@ -52,16 +53,17 @@ def labels(pos, states, valid):
     spawn_up = torch.tensor([0.0, EYE - 0.1, 0.0])
     body = torch.tensor([0.0, 0.9, 0.0])
     lo, hi = torch.tensor([-HALF, 0.0, -HALF]), torch.tensor([HALF, HEIGHT, HALF])
-    for t in range(ticks - HORIZON):
-        rows = torch.nonzero(valid[t]).flatten()
+    # The reply is chosen from the view at tick t and the pearl leaves at tick t+1.
+    for t in range(ticks - HORIZON - 1):
+        rows = torch.nonzero(valid[t] & valid[t + 1]).flatten()
         if len(rows) == 0:
             continue
-        spawn = pos[t, rows] + spawn_up
-        future = pos[t + 1:t + HORIZON + 1][:, other[rows]].transpose(0, 1)      # (R, H, 3)
-        ok = valid[t:t + HORIZON][:, other[rows]].transpose(0, 1).cumprod(1).bool()
-        vel = states["vel"][t, rows]
+        spawn = pos[t + 1, rows] + spawn_up
+        future = pos[t + 2:t + HORIZON + 2][:, other[rows]].transpose(0, 1)      # (R, H, 3)
+        ok = valid[t + 1:t + HORIZON + 1][:, other[rows]].transpose(0, 1).cumprod(1).bool()
+        vel = states["vel"][t + 1, rows]
         carried = vel.clone()
-        carried[:, 1] = torch.where(states["on_ground"][t, rows], 0.0, vel[:, 1])
+        carried[:, 1] = torch.where(states["on_ground"][t + 1, rows], 0.0, vel[:, 1])
         need = launch_for(future + body - spawn[:, None], k.expand(len(rows), -1)) - carried[:, None]
         speed = need.norm(dim=2)
         reach = (speed <= SPEED) & ok

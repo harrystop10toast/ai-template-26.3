@@ -209,6 +209,9 @@ class ArsenalSim:
         self.aimer = None
         self.pearl_grapple, self.steerable, self.steered = b(), b(), b()
         self.grapple_hit, self.grapple_miss = b(), b()
+        # Live play answers an observation, and the game applies that reply on the next tick.
+        self.pending_grapple = b()
+        self.pending_yaw, self.pending_pitch = f(), f()
         self.brew_on, self.brew_pos, self.brew_vel = b(), f(3), f(3)
         self.wind_on, self.wind_pos, self.wind_vel = b(), f(3), f(3)
         self.since_hurt, self.since_hit = f(), f()
@@ -277,6 +280,7 @@ class ArsenalSim:
         self.stab_wait[both] = 0.0
         self.pearl_on[both], self.wind_on[both] = False, False
         self.pearl_grapple[both] = False
+        self.pending_grapple[both] = False
         self.since_hurt[both], self.since_hit[both], self.since_swing[both] = 100.0, 100.0, 100.0
         self.last[both] = torch.tensor(IDLE)
         self.lag[both] = torch.randint(self.lag_low, self.lag_high, (both_k,))
@@ -887,23 +891,40 @@ class ArsenalSim:
                 "height": self.pos[rows, 1], "opp_height": seen[:, 1]}
 
     def _steer(self, keys, grapple, late, yaw0, pitch0):
-        """Marks the ticks on which a pearl can leave, and aims the ones chosen as grapples."""
-        self.steerable = ((keys[:, 7] == 1) & (self.slot == PEARL) & (self.pearl_cd <= 0)
-                          & (self.pearls > 0) & ~self.pearl_on & (self.use_cd <= 0)
-                          & (self.use_kind == USE_NONE) & (self.busy <= 0))
-        self.steered = torch.zeros_like(self.steerable)
+        """
+        Marks the ticks on which a pearl can leave, and aims the ones chosen as grapples.
+
+        A chosen grapple does not leave on the tick it is chosen. The live client applies
+        that reply on the following tick, so the pearl leaves one tick later, along the
+        look the aim network asked for.
+        """
+        ready = ((self.pearl_cd <= 0) & (self.pearls > 0) & ~self.pearl_on & (self.use_cd <= 0)
+                 & (self.use_kind == USE_NONE) & (self.busy <= 0))
+        due = self.pending_grapple & ready
+        rows = torch.nonzero(due).flatten()
+        if len(rows):
+            self.slot[rows] = PEARL
+            keys[rows, 7] = 1
+            self.yaw[rows] = self.pending_yaw[rows]
+            self.pitch[rows] = self.pending_pitch[rows]
+        self.pending_grapple.zero_()
+
+        self.steerable = (keys[:, 7] == 1) & (self.slot == PEARL) & ready
+        self.steered = due
         if grapple is None or self.aimer is None:
             return
-        self.steered = self.steerable & grapple.bool() & ~late
-        rows = torch.nonzero(self.steered).flatten()
+        ask = self.steerable & grapple.bool() & ~late & ~due
+        rows = torch.nonzero(ask).flatten()
         if len(rows) == 0:
             return
         yaw, pitch = self.aimer(self.aim_state(rows))
         # One tick can turn at most 90 degrees, as the mod does.
         turn_yaw = ((yaw - yaw0[rows] + 180.0) % 360.0 - 180.0).clamp(-90.0, 90.0)
         turn_pitch = (pitch - pitch0[rows]).clamp(-90.0, 90.0)
-        self.yaw[rows] = yaw0[rows] + turn_yaw
-        self.pitch[rows] = (pitch0[rows] + turn_pitch).clamp(-90.0, 90.0)
+        self.pending_yaw[rows] = yaw0[rows] + turn_yaw
+        self.pending_pitch[rows] = (pitch0[rows] + turn_pitch).clamp(-90.0, 90.0)
+        self.pending_grapple[rows] = True
+        keys[rows, 7] = 0
 
     def step(self, action: torch.Tensor, grapple: torch.Tensor | None = None):
         """
