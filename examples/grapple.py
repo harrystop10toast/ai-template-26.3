@@ -2,9 +2,9 @@
 Learned pearl grapples: an aim network, and a gate on the policy that says which throws use it.
 
 Every tick the policy picks its keys as before. The gate is one more two-way output of the same
-network. When the gate says "grapple" and the policy's own keys throw a pearl on that tick, the
-turn comes from the aim network instead of the yaw and pitch keys, limited to 90 degrees like
-any other turn. Nothing here chooses when to throw, which item to hold, or what to do next, and
+network. When the gate says "grapple" and the policy's own keys throw a pearl, the turn comes from
+the aim network instead of the yaw and pitch keys, limited to 90 degrees like any other turn.
+The game applies that reply on the following tick, and training leads the aim for that delay. Nothing here chooses when to throw, which item to hold, or what to do next, and
 there is no ballistic solver: the aim is a network fitted in training (train_grapple_aim.py).
 
 A checkpoint is an ordinary SB3 zip carrying two extra weight sets, so PPO.load still reads it.
