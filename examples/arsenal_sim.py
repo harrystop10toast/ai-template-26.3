@@ -69,11 +69,12 @@ def aim_error(rel: torch.Tensor, yaw: torch.Tensor, pitch: torch.Tensor):
     return (want_yaw - yaw + 180.0) % 360.0 - 180.0, want_pitch - pitch
 
 
-def box_entry(rel: torch.Tensor, direction: torch.Tensor, margin: float = 0.0) -> torch.Tensor:
-    """Distance along the view ray to the opponent's box, or infinity if it misses."""
+def box_entry(rel: torch.Tensor, direction: torch.Tensor, margin=0.0) -> torch.Tensor:
+    """Distance along the view ray to the opponent's box, or infinity if it misses.
+    `margin` widens the box: a number, or one per row as an (N, 1) tensor."""
     direction = torch.where(direction.abs() < 1e-6, 1e-6, direction)
-    low = torch.tensor([-HALF - margin, -margin, -HALF - margin])
-    high = torch.tensor([HALF + margin, HEIGHT + margin, HALF + margin])
+    low = -torch.tensor([HALF, 0.0, HALF]) - margin
+    high = torch.tensor([HALF, HEIGHT, HALF]) + margin
     eye = torch.tensor([0.0, EYE, 0.0])
     near = (rel + low - eye) / direction
     far = (rel + high - eye) / direction
@@ -168,7 +169,8 @@ class ArsenalSim:
     STATS = ("melee_hits", "spear_jabs", "charge_hits", "smashes", "stun_slams",
              "breach_swaps", "reach_swaps", "lunge_swaps", "lunges", "wind_launches", "pearl_throws",
              "shield_blocks", "apples_eaten", "buffs", "big_smashes", "damage", "pearl_catches",
-             "crits", "crit_breach_swaps", "sprint_hits", "charged_hits")
+             "crits", "crit_breach_swaps", "sprint_hits", "charged_hits",
+             "pearl_player_hits", "grapples", "grapple_hits")
 
     def __init__(self, arenas: int, max_ticks: int = 1200):
         self.n = arenas
@@ -202,6 +204,11 @@ class ArsenalSim:
         self.winds, self.pearls, self.apples = f(), f(), f()
         self.stab_wait = f()                      # spear charge: ticks until it can hit again
         self.pearl_on, self.pearl_pos, self.pearl_vel = b(), f(3), f(3)
+        self.pearl_age = f()
+        # A grapple is a pearl throw whose look came from the learned aim network (grapple.py).
+        self.aimer = None
+        self.pearl_grapple, self.steerable, self.steered = b(), b(), b()
+        self.grapple_hit, self.grapple_miss = b(), b()
         self.brew_on, self.brew_pos, self.brew_vel = b(), f(3), f(3)
         self.wind_on, self.wind_pos, self.wind_vel = b(), f(3), f(3)
         self.since_hurt, self.since_hit = f(), f()
@@ -269,6 +276,7 @@ class ArsenalSim:
         self.apples[both] = START_APPLES
         self.stab_wait[both] = 0.0
         self.pearl_on[both], self.wind_on[both] = False, False
+        self.pearl_grapple[both] = False
         self.since_hurt[both], self.since_hit[both], self.since_swing[both] = 100.0, 100.0, 100.0
         self.last[both] = torch.tensor(IDLE)
         self.lag[both] = torch.randint(self.lag_low, self.lag_high, (both_k,))
@@ -599,11 +607,18 @@ class ArsenalSim:
 
         pearl = start & (slot == PEARL) & (self.pearl_cd <= 0) & (self.pearls > 0) & ~self.pearl_on
         self.pearl_on |= pearl
+        self.pearl_age[pearl] = 0.0
         self.pearl_pos[pearl] = eye[pearl]
-        self.pearl_vel[pearl] = direction[pearl] * 1.5 + carried[pearl]
+        shot = direction[pearl]
+        if len(shot):
+            # Vanilla's small random spread on a thrown projectile (inaccuracy 1.0).
+            shot = shot + (torch.rand_like(shot) - torch.rand_like(shot)) * 0.0172275
+        self.pearl_vel[pearl] = shot * 1.5 + carried[pearl]
         self.pearls -= pearl.float()
         self.pearl_cd[pearl] = 20.0
         self.stats["pearl_throws"] += pearl.float()
+        self.pearl_grapple[pearl] = self.steered[pearl]
+        self.stats["grapples"] += (pearl & self.steered).float()
 
         eat = start & (slot == APPLE) & (self.apples > 0)
         charge = start & (slot == SPEAR)
@@ -735,6 +750,8 @@ class ArsenalSim:
         rows, when, vel = both[met], when[met], vel[met]
         if len(rows) == 0:
             return
+        self.grapple_miss[rows] |= self.pearl_grapple[rows]
+        self.pearl_grapple[rows] = False
         self.pos[rows] = self.pearl_pos[rows] + vel * when[:, None]
         self.pos[rows, 1] = self.pos[rows, 1].clamp(min=0.0)
         self.vel[rows] = 0.0
@@ -765,7 +782,13 @@ class ArsenalSim:
             o = self.other[a]
             length = step.norm(dim=1).clamp(min=1e-6)
             direction = step / length[:, None]
-            entry = box_entry(self.pos[o] - start + torch.tensor([0.0, EYE, 0.0]), direction, 0.3)
+            margin = 0.3
+            if name == "pearl":
+                # Vanilla (ProjectileUtil.computeMargin): a new projectile has no margin, which
+                # grows to 0.3 by its eighth tick. It matters for throws from close range.
+                self.pearl_age[a] += 1.0
+                margin = ((self.pearl_age[a] - 2.0) / 20.0).clamp(0.0, 0.3)[:, None]
+            entry = box_entry(self.pos[o] - start + torch.tensor([0.0, EYE, 0.0]), direction, margin)
             hits_player = entry <= length
             floor = torch.where(end[:, 1] <= 0.0,
                                 start[:, 1] / (start[:, 1] - end[:, 1]).clamp(min=1e-6), math.inf)
@@ -776,6 +799,17 @@ class ArsenalSim:
             pos[a] = at
             gone = (at[:, [0, 2]].abs().amax(1) > 80.0) | (at[:, 1] > 100.0)
             on[a[stop | gone]] = False
+            if name == "pearl":
+                landed = a[stop | gone]
+                grapple = landed[self.pearl_grapple[landed]]
+                if len(grapple):
+                    on_player = hits_player[stop | gone][self.pearl_grapple[landed]]
+                    self.grapple_hit[grapple[on_player]] = True
+                    self.grapple_miss[grapple[~on_player]] = True
+                    self.stats["grapple_hits"][grapple[on_player]] += 1
+                    self.pearl_grapple[grapple] = False
+                struck = a[stop & hits_player]
+                self.stats["pearl_player_hits"][struck] += 1
             if not stop.any():
                 continue
             owners, where, direct = a[stop], at[stop], hits_player[stop]
@@ -838,10 +872,44 @@ class ArsenalSim:
 
     # -------------------------------------------------------------------- tick
 
-    def step(self, action: torch.Tensor):
+    def aim_state(self, rows) -> dict[str, torch.Tensor]:
+        """What the aim network may look at: the same delayed view the observation uses."""
+        o = self.other[rows]
+        lag = self.lag[rows]
+        seen = self.history[lag, o]
+        older = self.history[(lag + 1).clamp(max=4), o]
+        opp_vel = torch.where((lag < 4)[:, None], seen - older, self.vel[o])
+        return {"rel": seen - self.pos[rows], "vel": self.vel[rows],
+                "on_ground": self.on_ground[rows], "opp_vel": opp_vel,
+                "opp_on_ground": self.on_ground[o],
+                "height": self.pos[rows, 1], "opp_height": seen[:, 1]}
+
+    def _steer(self, keys, grapple, late, yaw0, pitch0):
+        """Marks the ticks on which a pearl can leave, and aims the ones chosen as grapples."""
+        self.steerable = ((keys[:, 7] == 1) & (self.slot == PEARL) & (self.pearl_cd <= 0)
+                          & (self.pearls > 0) & ~self.pearl_on & (self.use_cd <= 0)
+                          & (self.use_kind == USE_NONE) & (self.busy <= 0))
+        self.steered = torch.zeros_like(self.steerable)
+        if grapple is None or self.aimer is None:
+            return
+        self.steered = self.steerable & grapple.bool() & ~late
+        rows = torch.nonzero(self.steered).flatten()
+        if len(rows) == 0:
+            return
+        yaw, pitch = self.aimer(self.aim_state(rows))
+        # One tick can turn at most 90 degrees, as the mod does.
+        turn_yaw = ((yaw - yaw0[rows] + 180.0) % 360.0 - 180.0).clamp(-90.0, 90.0)
+        turn_pitch = (pitch - pitch0[rows]).clamp(-90.0, 90.0)
+        self.yaw[rows] = yaw0[rows] + turn_yaw
+        self.pitch[rows] = (pitch0[rows] + turn_pitch).clamp(-90.0, 90.0)
+
+    def step(self, action: torch.Tensor, grapple: torch.Tensor | None = None):
         """
         action: (2N, len(ACTION_DIMS)) integers. Returns (damage dealt by each player, done,
         winner) where winner is +1 / -1 / 0 from player 0's side.
+
+        grapple: optional (2N,) flags. A flagged tick on which a pearl leaves takes its look
+        from self.aimer instead of the yaw and pitch actions.
         """
         for counter in (self.immune, self.miss_time, self.use_cd, self.shield_cd,
                         self.pearl_cd, self.wind_cd, self.stab_wait, self.busy):
@@ -851,6 +919,8 @@ class ArsenalSim:
         self.ticker += 1
         self.use_ticks += (self.use_kind != USE_NONE).float()
         dealt = torch.zeros(self.m)
+        self.grapple_hit.zero_()
+        self.grapple_miss.zero_()
 
         # A reply that misses its tick leaves last tick's keys held; clicks and turns are lost.
         late = torch.rand(self.m) < self.late
@@ -859,8 +929,10 @@ class ArsenalSim:
         keys = torch.where(late[:, None], held, action)
 
         self._hands(keys)
+        yaw0, pitch0 = self.yaw, self.pitch
         self.yaw = self.yaw + torch.tensor(YAW_BINS)[keys[:, 8]]
         self.pitch = (self.pitch + torch.tensor(PITCH_BINS)[keys[:, 9]]).clamp(-90, 90)
+        self._steer(keys, grapple, late, yaw0, pitch0)
         # Clicks resolve in a random order between the two arena sides.
         first = torch.rand(self.n) < 0.5
         side = torch.cat([first, ~first])

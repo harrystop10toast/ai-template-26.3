@@ -2,10 +2,17 @@
 # One command: start a local server, two Fabric clients, and two play processes
 # so the current spear/mace champion fights itself. Leaves the windows open.
 # Does not write pvprl_arsenal_best_ppo.zip or pvprl_arsenal_ppo.zip.
+#
+# To watch another checkpoint against the champion:
+#   HOST_MODEL=/path/to/candidate.zip ./fight_bots.sh
+# GAME_ROOT is the checkout holding the venv, champion and game files, when it is not this one.
 set -eu
-cd "$(dirname "$0")" || exit 1
+HERE=$(cd "$(dirname "$0")" && pwd)
+cd "${GAME_ROOT:-$HERE}" || exit 1
 ROOT=$PWD
 MODEL=$ROOT/pvprl_arsenal_best_ppo.zip
+HOST_MODEL=${HOST_MODEL:-$MODEL}
+GUEST_MODEL=${GUEST_MODEL:-$MODEL}
 JAVA_BIN=${JAVA_HOME:+$JAVA_HOME/bin/java}
 if [ ! -x "${JAVA_BIN:-}" ]; then
     JAVA_BIN=$(command -v java)
@@ -246,7 +253,8 @@ PY
 }
 
 [ -x "$ROOT/venv/bin/python3" ] || die "missing venv/bin/python3"
-[ -f "$MODEL" ] || die "missing $MODEL"
+[ -f "$HOST_MODEL" ] || die "missing $HOST_MODEL"
+[ -f "$GUEST_MODEL" ] || die "missing $GUEST_MODEL"
 [ -n "$JAVA_BIN" ] || die "Java 25 is required"
 "$JAVA_BIN" -version 2>&1 | grep -q 'version "25' || die "Java 25 is required, found: $("$JAVA_BIN" -version 2>&1 | head -1)"
 
@@ -306,12 +314,12 @@ wait_log_since "$server_log" "$HOST joined the game" "$join_mark" "$HOST"
 wait_log_since "$server_log" "$GUEST joined the game" "$join_mark" "$GUEST"
 
 echo "Starting both bots..."
-start_bg play-host env PYTHONUNBUFFERED=1 "$ROOT/venv/bin/python3" examples/arsenal_play.py \
-    --opponent "$GUEST" --setup --model "$MODEL"
-start_bg play-guest env PYTHONUNBUFFERED=1 "$ROOT/venv/bin/python3" examples/arsenal_play.py \
-    --opponent "$HOST" --url ws://127.0.0.1:8766 --model "$MODEL"
+start_bg play-host env PYTHONUNBUFFERED=1 "$ROOT/venv/bin/python3" "$HERE/examples/arsenal_play.py" \
+    --opponent "$GUEST" --setup --log-pearls --model "$HOST_MODEL" ${HOST_ARGS:-}
+start_bg play-guest env PYTHONUNBUFFERED=1 "$ROOT/venv/bin/python3" "$HERE/examples/arsenal_play.py" \
+    --opponent "$HOST" --url ws://127.0.0.1:8766 --own-kit --log-pearls --model "$GUEST_MODEL" ${GUEST_ARGS:-}
 
 echo
-echo "$HOST and $GUEST are fighting. Both loaded pvprl_arsenal_best_ppo.zip."
+echo "$HOST ($(basename "$HOST_MODEL")) and $GUEST ($(basename "$GUEST_MODEL")) are fighting."
 echo "Leave the two Minecraft windows open to watch."
 echo "Logs: $LOGDIR"
