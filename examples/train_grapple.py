@@ -4,7 +4,8 @@ Unscripted pearl-grapple fine-tune.
 
 The policy still chooses every key. Drills only start an airborne opponent.
 Observation already carries drag/gravity intercept error. A teleport is paid
-only when a thrown pearl actually lands on that player.
+only when a thrown pearl actually lands on that player. Full fights tax an
+airborne throw that misses the intercept, so a floor teleport is not free.
 
     ./venv/bin/python3 examples/train_grapple.py --model pvprl_arsenal_grapple.zip \
         --league pvprl_arsenal_before_grapple.zip
@@ -23,11 +24,11 @@ EASY, MID, HARD = 40, 41, 42
 STAGE = int(os.environ.get("GRAPPLE_STAGE", "1"))
 
 if STAGE <= 1:
-    extra = {EASY: 0.16, MID: 0.04, HARD: 0.00}
+    extra = {EASY: 0.10, MID: 0.06, HARD: 0.04}
 elif STAGE == 2:
-    extra = {EASY: 0.07, MID: 0.10, HARD: 0.04}
+    extra = {EASY: 0.05, MID: 0.07, HARD: 0.05}
 else:
-    extra = {EASY: 0.03, MID: 0.06, HARD: 0.08}
+    extra = {EASY: 0.03, MID: 0.05, HARD: 0.06}
 
 BASE = {
     **{k: v * 0.58 for k, v in SW.BASE_SWORD_DRILLS.items()},
@@ -129,6 +130,7 @@ class SelfPlay(SW.SelfPlay):
         self.pg_tp = zero()
         self.pg_hit = zero()
         self.pg_since = torch.full((arenas,), 1000.0)
+        self.pg_player = zero()
         sim, prev_step = self.sim, self.sim.step
 
         def watched(action):
@@ -148,35 +150,43 @@ class SelfPlay(SW.SelfPlay):
             self.pg_tp = torch.where(first, 0.0, self.pg_tp)
             self.pg_hit = torch.where(first, 0.0, self.pg_hit)
             self.pg_since = torch.where(first, 1000.0, self.pg_since + 1)
+            self.pg_player = torch.where(first, 0.0, self.pg_player)
 
             threw = sim.stats["pearl_throws"][:n] > pearls
+            player_hit = sim.stats["pearl_player_hits"][:n] > self.pg_player
+            self.pg_player = sim.stats["pearl_player_hits"][:n].clone()
             self.pg_since = torch.where(threw, 0.0, self.pg_since)
 
             after = _lead(sim, n, sim.yaw[:n], sim.pitch[:n])
             err_after = after["yaw_err"].abs() + after["pitch_err"].abs()
-            opp_air = ~sim.on_ground[n:] | (sim.pos[n:, 1] > 3.0)
+            opp_air = (~sim.on_ground[n:]) | (sim.pos[n:, 1] > 3.0)
             ready = opp_air & ~sim.pearl_on[:n] & (sim.pearl_cd[:n] <= 0) & (sim.pearls[:n] > 0)
             drill = (self.kinds == EASY) | (self.kinds == MID) | (self.kinds == HARD)
-            aiming = ready & drill
+            # Fight states also have to line the intercept; isolated drills are not enough.
+            aiming = ready
             gain = torch.where(aiming, (self.pg_err - err_after).clamp(min=0.0, max=30.0), 0.0)
             self.pg_err = torch.where(aiming, err_after, self.pg_err)
 
             landed = was_on & ~sim.pearl_on[:n]
             caught = sim.stats["pearl_catches"][:n] > catches
-            tele = (landed & ~caught & (sim.pos[:n, 1] > 3.0) & (sim.pos[n:, 1] > 3.0)
+            tele = (player_hit & ~caught & (self.pg_tp < 3.0))
+            near = (landed & ~caught & (sim.pos[:n, 1] > 3.0) & (sim.pos[n:, 1] > 3.0)
                     & ((sim.pos[n:] - sim.pos[:n]).norm(dim=1) < 4.5) & (self.pg_tp < 3.0))
+            tele = tele | near
             self.pg_tp += tele.float()
 
             follow = ((sim.stats["melee_hits"][:n] > hits) & (self.pg_since <= 60)
                       & (sim.pos[n:, 1] > 3.0) & (self.pg_hit < 2.0) & (self.pg_tp > 0))
             self.pg_hit += follow.float()
 
-            # Tax wild throws only on the curriculum drills, so full fights keep throwing.
-            unaimed = drill & threw & opp_air & ((err_before > 22.0) | (before["miss"] > 1.6)
-                                                 | (before["pitch_err"].abs() > 12.0))
+            # Floor teleports still happen; they are not a successful grapple.
+            unaimed = threw & opp_air & ((err_before > 22.0) | (before["miss"] > 1.6)
+                                         | (before["pitch_err"].abs() > 12.0))
             lined_throw = threw & opp_air & (err_before < 14.0) & (before["miss"] < 1.2)
-            floor = drill & landed & ~caught & ~tele & (sim.pos[:n, 1] <= 0.5) & opp_air
-            wait_ok = drill & aiming & (err_after > 18.0) & ~threw
+            floor = landed & ~caught & ~tele & (sim.pos[:n, 1] <= 0.5) & opp_air
+            wait_ok = aiming & (err_after > 18.0) & ~threw
+            fight_unaimed = unaimed & ~drill
+            fight_floor = floor & ~drill
 
             short = drill & (sim.age >= 100) & (sim.health[:n] > 0) & (sim.health[n:] > 0)
             sim.age[short] = sim.max_ticks
@@ -191,14 +201,16 @@ class SelfPlay(SW.SelfPlay):
                     + 0.10 * (aiming & after["lined"]).float()
                     + 4.0 * tele.float()
                     + 1.6 * follow.float()
-                    + 0.35 * lined_throw.float()
+                    + 0.45 * lined_throw.float()
                     + 0.04 * wait_ok.float()
                 )
                 self.healed = (self.healed
                                + 0.45 * tele.float()
                                + 0.18 * follow.float()
-                               - MISS * unaimed.float()
-                               - 0.45 * MISS * floor.float()
+                               - MISS * (unaimed & drill).float()
+                               - 0.70 * MISS * fight_unaimed.float()
+                               - 0.45 * MISS * (floor & drill).float()
+                               - 0.55 * MISS * fight_floor.float()
                                + 2.8 * (short & (self.pg_tp > 0)).float())
             return result
 

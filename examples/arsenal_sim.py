@@ -177,7 +177,8 @@ class ArsenalSim:
     STATS = ("melee_hits", "spear_jabs", "charge_hits", "smashes", "stun_slams",
              "breach_swaps", "reach_swaps", "lunge_swaps", "lunges", "wind_launches", "pearl_throws",
              "shield_blocks", "apples_eaten", "buffs", "big_smashes", "damage", "pearl_catches",
-             "crits", "crit_breach_swaps", "sprint_hits", "charged_hits")
+             "crits", "crit_breach_swaps", "sprint_hits", "charged_hits",
+             "pearl_player_hits")
 
     def __init__(self, arenas: int, max_ticks: int = 1200):
         self.n = arenas
@@ -609,7 +610,12 @@ class ArsenalSim:
         pearl = start & (slot == PEARL) & (self.pearl_cd <= 0) & (self.pearls > 0) & ~self.pearl_on
         self.pearl_on |= pearl
         self.pearl_pos[pearl] = eye[pearl]
-        self.pearl_vel[pearl] = direction[pearl] * 1.5 + carried[pearl]
+        # Vanilla player throw: look is frozen after this tick; tiny triangle spread
+        # (inaccuracy 1.0) is added, then launch speed 1.5 plus carried velocity.
+        shot = direction.clone()
+        if pearl.any():
+            shot[pearl] = shot[pearl] + (torch.rand_like(shot[pearl]) - torch.rand_like(shot[pearl])) * 0.0172275
+        self.pearl_vel[pearl] = shot[pearl] * 1.5 + carried[pearl]
         self.pearls -= pearl.float()
         self.pearl_cd[pearl] = 20.0
         self.stats["pearl_throws"] += pearl.float()
@@ -802,6 +808,9 @@ class ArsenalSim:
             elif name == "brew":
                 self._splash(owners, where, direct)
             else:
+                struck = owners[direct]
+                if len(struck):
+                    self.stats["pearl_player_hits"][struck] += 1
                 self.pos[owners] = where
                 self.pos[owners, 1] = where[:, 1].clamp(min=0.0)
                 self.vel[owners] = 0.0
