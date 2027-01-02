@@ -67,6 +67,10 @@ class Fighter:
         out = {"type": "action", "action": "NOOP", "ticks": 3, "keys": 0, "slot": -1}
         if not enemy["present"] or enemy["health"] <= 0 or me["health"] <= 0:
             self.reset()
+            # Keys 0 still counts as a key reply, so a dead client respawns and the
+            # next round can start. A bare NOOP leaves the death screen up.
+            out["keys"] = 0
+            out["slot"] = -1
             return out
         kit, theirs = me["kit"], enemy["kit"]
 
@@ -319,9 +323,11 @@ def main():
                     me, enemy = message["data"]["self"], message["data"]["enemy"]
                     if me["health"] <= 0 or (enemy["present"] and enemy["health"] <= 0):
                         died, over = True, 0
-                    elif died and enemy["present"]:
+                    elif died:
+                        # The dead player often respawns far away, outside the view.
+                        # kitSetup teleports them back, so do not wait to see them.
                         over += 1
-                        if over >= 40:          # both have respawned: next round, full kits
+                        if over >= 40:
                             ws.send(json.dumps({"type": "kitSetup", "player": args.opponent}))
                             lock_target()
                             fighter.reset()
