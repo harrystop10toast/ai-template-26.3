@@ -52,3 +52,6 @@ replay_*.log
 
 __pycache__/
 *.py[cod]
+
+# training runs
+runs/

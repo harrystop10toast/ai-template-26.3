@@ -9,15 +9,15 @@ ground: the policy does not see blocks.
 """
 import argparse
 import json
+import time
 from pathlib import Path
 
 import torch
-from stable_baselines3 import PPO
 from websockets.sync.client import connect
 
-from arsenal_sim import (DELAY, IDLE, PITCH_BINS, USE_APPLE, USE_NONE, USE_SHIELD,
+from arsenal_sim import (DELAY, IDLE, PEARL, PITCH_BINS, USE_APPLE, USE_NONE, USE_SHIELD,
                          USE_SPEAR, YAW_BINS, observe)
-from train_arsenal import act
+from grapple import Fighter as Brain, wrap_degrees
 
 HELD_SLOTS = {"minecraft:netherite_spear": 0, "minecraft:netherite_sword": 1,
               "minecraft:netherite_axe": 2, "minecraft:mace#density": 3,
@@ -32,9 +32,11 @@ USING = {"minecraft:shield": USE_SHIELD, "minecraft:golden_apple": USE_APPLE,
 class Fighter:
     """Turns the mod's observations into the same inputs the policy trained on."""
 
-    def __init__(self, model: Path, sample: bool = False, temp: float = 0.3):
+    def __init__(self, model: Path, sample: bool = False, temp: float = 0.3,
+                 log_pearls: bool = False):
         self.temp = 1.0 if sample else temp
-        self.policy = PPO.load(str(model), device="cpu").policy
+        self.brain = Brain.load(model)
+        self.log_pearls = log_pearls
         self.reset()
 
     def reset(self):
@@ -58,12 +60,17 @@ class Fighter:
         self.prev_opp_use_kind = USE_NONE
         self.opp_shield_ticks = 0.0
         self.last_tick = None
+        self.thrown = None        # the pearl in the air: (was it a grapple, distance at the throw)
 
     def message(self, obs: dict) -> dict:
         me, enemy = obs["self"], obs["enemy"]
         out = {"type": "action", "action": "NOOP", "ticks": 3, "keys": 0, "slot": -1}
         if not enemy["present"] or enemy["health"] <= 0 or me["health"] <= 0:
             self.reset()
+            # Keys 0 still counts as a key reply, so a dead client respawns and the
+            # next round can start. A bare NOOP leaves the death screen up.
+            out["keys"] = 0
+            out["slot"] = -1
             return out
         kit, theirs = me["kit"], enemy["kit"]
 
@@ -210,15 +217,46 @@ class Fighter:
         }
         # Low-temperature sampling (--temp 0.3 default) avoids deterministic fixed-point stall
         # loops while keeping aim and 1-tick swaps smooth; --temp 0 gives pure argmax.
-        self.last = act(self.policy, observe(state), deterministic=(self.temp <= 0.0),
-                        temperature=self.temp)[0].tolist()
+        keys, grapple = self.brain.act(observe(state), self.temp)
+        self.last = keys[0].tolist()
         forward, strafe, jump, sprint, choice, swap, attack, use, yaw, pitch = self.last
         out["keys"] = ((forward == 2) * 1 | (forward == 0) * 2 | (strafe == 2) * 4
                        | (strafe == 0) * 8 | jump * 16 | sprint * 32 | attack * 64 | use * 128
                        | (swap == 1) * 512 | (swap == 2) * 1024)
         out["slot"] = choice - 1
         out["yaw"], out["pitch"] = YAW_BINS[yaw], PITCH_BINS[pitch]
+
+        # Would these keys let a pearl go on this tick? Same test as ArsenalSim._steer.
+        throws = (use == 1 and (choice - 1 if choice else slot) == PEARL
+                  and kit["cooldowns"][1] * 20.0 <= 1.0 and state["pearls"].item() > 0
+                  and kit.get("pearl") is None and self.use_cd <= 1.0
+                  and cur_use_kind == USE_NONE and swap == 0)
+        aimed = throws and bool(grapple[0])
+        if aimed:
+            # The learned aim network takes the place of the yaw and pitch keys for this tick.
+            to_yaw, to_pitch = self.brain.aimer(state)
+            out["yaw"] = max(-90.0, min(90.0, wrap_degrees(to_yaw.item() - me["yaw"])))
+            out["pitch"] = max(-90.0, min(90.0, to_pitch.item() - me["pitch"]))
+        if self.log_pearls:
+            self._log_pearls(throws, aimed, kit, rel.norm().item(), enemy["health"])
         return out
+
+    def _log_pearls(self, throws, aimed, kit, distance, opp_health):
+        """Prints every pearl that leaves and how close to the opponent it put us."""
+        flying = kit.get("pearl") is not None
+        if self.thrown is not None:
+            aimed_then, at, health, seen, ticks = self.thrown
+            if flying:
+                self.thrown = (aimed_then, at, health, True, ticks + 1)
+            elif seen or ticks > 2:
+                print(f"pearl landed grapple={int(aimed_then)} from={at:.1f} now={distance:.1f} "
+                      f"flight={ticks} opp_health={health:.1f}->{opp_health:.1f}", flush=True)
+                self.thrown = None
+            else:
+                self.thrown = (aimed_then, at, health, seen, ticks + 1)
+        elif throws:
+            print(f"pearl thrown grapple={int(aimed)} from={distance:.1f}", flush=True)
+            self.thrown = (aimed, distance, opp_health, False, 0)
 
 
 def main():
@@ -226,20 +264,30 @@ def main():
     ap.add_argument("--opponent", required=True, help="player name to fight")
     ap.add_argument("--setup", action="store_true",
                     help="clear both inventories, give both the kit and heal them")
+    ap.add_argument("--own-kit", action="store_true",
+                    help="equip only this player once; the mod then stops its sword-arena resets, "
+                         "which would otherwise swap the kit after a 30 second lull")
     ap.add_argument("--model", type=Path, default=Path("pvprl_arsenal_best_ppo.zip"))
     ap.add_argument("--temp", type=float, default=0.3,
                     help="sampling temperature (0 = pure argmax, 0.3 = smooth anti-stall default, 1.0 = full sample)")
     ap.add_argument("--sample", action="store_true",
                     help="alias for --temp 1.0 (full stochastic sampling)")
+    ap.add_argument("--log-pearls", action="store_true",
+                    help="print each pearl thrown and where it put us")
+    ap.add_argument("--record", type=Path, help="append every observation and reply as JSON lines")
     ap.add_argument("--url", default="ws://127.0.0.1:8765")
     args = ap.parse_args()
     torch.set_num_threads(1)
-    fighter = Fighter(args.model, args.sample, args.temp)
+    fighter = Fighter(args.model, args.sample, args.temp, args.log_pearls)
+    record = args.record.open("a", buffering=1) if args.record else None
     with connect(args.url) as ws:
         def lock_target():
             ws.send(json.dumps({"type": "setTarget", "player": args.opponent}))
 
         lock_target()
+        if args.own_kit:
+            ws.send(json.dumps({"type": "kitSetup"}))
+            lock_target()
         if args.setup:
             # The kit can only be given to someone who is already in the world.
             print(f"waiting for {args.opponent} to join...")
@@ -250,9 +298,10 @@ def main():
             ws.send(json.dumps({"type": "kitSetup", "player": args.opponent}))
             lock_target()
         print(f"fighting {args.opponent}; Ctrl+C to stop")
-        over = 0          # with --setup: ticks both have been back since someone died
+        over = 0          # with --setup: ticks since a death, or since they lost sight
         died = False
         missing = 0
+        fought = False
         try:
             while True:
                 message = json.loads(ws.recv(timeout=None))
@@ -275,14 +324,20 @@ def main():
                     me, enemy = message["data"]["self"], message["data"]["enemy"]
                     if me["health"] <= 0 or (enemy["present"] and enemy["health"] <= 0):
                         died, over = True, 0
-                    elif died and enemy["present"]:
+                    elif died or (fought and not enemy["present"]
+                                  and me["health"] > 0):
+                        # A death respawns far away, and a missed pearl can land past
+                        # the view. Either way the round is over: kit both and restart.
                         over += 1
-                        if over >= 40:          # both have respawned: next round, full kits
+                        if over >= 40:
                             ws.send(json.dumps({"type": "kitSetup", "player": args.opponent}))
                             lock_target()
                             fighter.reset()
                             died, over = False, 0
+                            fought = False
                             continue
+                    if enemy["present"] and enemy["health"] > 0 and me["health"] > 0:
+                        fought = True
                 if message.get("type") == "observation":
                     enemy = message["data"]["enemy"]
                     if not enemy["present"]:
@@ -291,7 +346,11 @@ def main():
                             lock_target()
                     else:
                         missing = 0
-                    ws.send(json.dumps(fighter.message(message["data"])))
+                    reply = fighter.message(message["data"])
+                    ws.send(json.dumps(reply))
+                    if record:
+                        record.write(json.dumps({"time": time.time(), "obs": message["data"],
+                                                 "reply": reply}) + "\n")
         except KeyboardInterrupt:
             ws.send(json.dumps({"type": "action", "action": "NOOP", "keys": 0, "slot": -1}))
 
