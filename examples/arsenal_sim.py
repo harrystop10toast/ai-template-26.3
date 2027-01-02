@@ -827,8 +827,10 @@ class ArsenalSim:
             elif name == "brew":
                 self._splash(owners, where, direct)
             else:
-                self.pos[owners] = where
-                self.pos[owners, 1] = where[:, 1].clamp(min=0.0)
+                # Vanilla moves the thrower to where the pearl was before this tick's step,
+                # not to the point of impact (ThrownEnderpearl.onHit uses oldPosition()).
+                self.pos[owners] = start[stop]
+                self.pos[owners, 1] = start[stop, 1].clamp(min=0.0)
                 self.vel[owners] = 0.0
                 self.fall[owners] = 0.0
                 self.impulse_y[owners] = math.inf
