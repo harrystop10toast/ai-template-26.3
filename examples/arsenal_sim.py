@@ -92,6 +92,12 @@ def spear_in_reach(rel: torch.Tensor, direction: torch.Tensor) -> torch.Tensor:
     return (distance >= 2.0) & (distance <= 4.5)
 
 
+def intercept_features(s: dict[str, torch.Tensor]) -> torch.Tensor:
+    """Pearl lead features. Imported late so live play and training share observe()."""
+    from pearl_intercept import intercept_features as pearl_features
+    return pearl_features(s)
+
+
 def observe(s: dict[str, torch.Tensor]) -> torch.Tensor:
     """Policy input from one player's point of view. Also used in the real game."""
     yaw = torch.deg2rad(s["yaw"])
@@ -159,6 +165,9 @@ def observe(s: dict[str, torch.Tensor]) -> torch.Tensor:
         torch.stack([s["use_cd"].clamp(min=0) / 4.0,
                      s["opp_fall"].clamp(min=0, max=30.0) / 10.0,
                      s["opp_shield_cd"].clamp(min=0) / 100.0], 1),
+        # pearl intercept (appended so 122-dim champions still slice [:, :122]):
+        # look error to the drag/gravity lead, time of flight, miss if thrown now
+        intercept_features(s),
     ], dim=1)
 
 
